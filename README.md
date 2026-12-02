@@ -35,6 +35,10 @@ bash scripts/build.sh debug              # 本机一键包（见下）
 | [docs/BUILD-NOTES.md](docs/BUILD-NOTES.md) | 本机构建环境的坑与绕法 |
 | [docs/AUDIT-2-REPORT.md](docs/AUDIT-2-REPORT.md) | 第三方代码审查报告 |
 
+## 构建方式
+
+**只在本机编译**，不用云端 CI（网页构建太慢，且本机有火绒/只读 SDK 等特有绕法需要脚本处理）。
+
 ## 状态
 
 早期开发中（0.1.x），接口与数据格式仍可能变动。

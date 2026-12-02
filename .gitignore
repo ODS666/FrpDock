@@ -29,3 +29,6 @@ app/src/main/jniLibs/**/libfrpc.so.sha256
 # 本机调试用的截图与一次性脚本，不入库（docs/images/ 里有压缩好的展示图）
 preview/
 .bootstrap/
+
+# 明确不使用云端 CI：编译只在本机跑（网页构建太慢）
+.github/workflows/
