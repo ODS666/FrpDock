@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.frpdock.core.RuntimeState
+import com.frpdock.core.TunnelStatus
 import com.frpdock.core.model.Phase
 import com.frpdock.core.model.ProxyStatus
 import com.frpdock.core.model.ProxyType
@@ -82,6 +83,7 @@ fun TunnelsScreen(
     onImport: () -> Unit = {},
     notice: String? = null,
     onDismissNotice: () -> Unit = {},
+    onNotice: (String) -> Unit = {},
 ) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
@@ -98,12 +100,27 @@ fun TunnelsScreen(
     val data by TunnelRepository.state.collectAsStateWithLifecycle()
     val servers by RuntimeState.servers.collectAsStateWithLifecycle()
 
-    val groups = data.profiles.mapNotNull { prof ->
-        val mine = data.tunnels.filter { it.profileId == prof.id }
-        if (mine.isEmpty()) null else prof to mine
+    val groups = data.profiles.map { prof ->
+        prof to data.tunnels.filter { it.profileId == prof.id }
+}
+
+    // 两级导航：多服务器时先看"哪台服务器"，点进去再看那台上的隧道。
+    // 单服务器不摆这一层——多一次点击只是多一次点击。
+    val multi = groups.size > 1
+    var openServer by rememberSaveable { mutableStateOf<String?>(null) }
+    val visible = when {
+        !multi -> groups
+        openServer == null -> emptyList()
+        else -> groups.filter { it.first.id == openServer }
     }
 
     val total = groups.sumOf { it.second.size }
+    // 停在那台服务器上把它删了：退回一级，而不是给用户一个空页面。
+    LaunchedEffect(data.profiles) {
+        val open = openServer
+        if (open != null && data.profiles.none { it.id == open }) openServer = null
+    }
+
     val onlineGroups = groups.count { (prof, _) -> servers[prof.id]?.phase == Phase.ONLINE }
     val anyProcess = groups.any { (prof, _) ->
         val ph = servers[prof.id]?.phase ?: Phase.STOPPED
@@ -121,8 +138,14 @@ fun TunnelsScreen(
             item {
                 ScreenTitle(
                     title = "隧道",
-                    subtitle = if (total == 0) "还没有隧道" else
-                        "$total 条 · ${groups.size} 台服务器 · $onlineGroups 台在线",
+                    subtitle = when {
+                        total == 0 -> "还没有隧道"
+                        multi && openServer == null ->
+                            "${groups.size} 台服务器 · $total 条隧道 · $onlineGroups 台在线"
+                        else ->
+                            "${visible.firstOrNull()?.first?.name ?: ""} · " +
+                                "${visible.sumOf { it.second.size }} 条隧道"
+                    },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = { onEdit(null) }) {
@@ -159,7 +182,7 @@ fun TunnelsScreen(
                 )
             }
 
-            if (groups.isEmpty()) {
+            if (total == 0) {
                 item {
                     SectionCard {
                         Column {
@@ -175,9 +198,36 @@ fun TunnelsScreen(
                 }
             }
 
-            for ((prof, tunnels) in groups) {
+            if (multi && openServer == null) {
+                items(groups, key = { "srvrow-" + it.first.id }) { (prof, tunnels) ->
+                    val phase = servers[prof.id]?.phase ?: Phase.STOPPED
+                    val online = tunnels.count { t ->
+                        servers[prof.id]?.proxies?.firstOrNull { it.name == t.name }?.ok == true
+                    }
+                    val enabled = tunnels.count { it.enabled }
+                    ServerRow(
+                        profile = prof,
+                        phase = phase,
+                        tunnelCount = tunnels.size,
+                        onlineCount = online,
+                        enabledCount = enabled,
+                        onClick = {
+                            openServer = prof.id
+                            openedId = null
+                        },
+                    )
+                }
+            }
+
+            for ((prof, tunnels) in visible) {
                 item(key = "server-" + prof.id) {
+                    if (multi) {
+                        TextButton(onClick = { openServer = null; openedId = null }) {
+                            Text("← 所有服务器", color = p.primary)
+                        }
+                    }
                     ServerHeader(
+                        tunnelCount = tunnels.size,
                         profile = prof,
                         phase = servers[prof.id]?.phase ?: Phase.STOPPED,
                         error = servers[prof.id]?.lastError,
@@ -203,7 +253,18 @@ fun TunnelsScreen(
                             onToggle = { enabled ->
                                 if (!toggleBusy) {
                                     toggleBusy = true
-                                    scope.launch { TunnelRepository.setEnabled(t.id, enabled) }
+                                    scope.launch {
+                                        // 必须走 setEnabledAndApply：只改配置不 reload，frps 上那个端口
+                                        // 仍然开着（实测继续可用 56 秒），界面上是"关了但还通"。
+                                        val ok = TunnelRepository.setEnabledAndApply(t.id, enabled)
+                                        if (!ok) {
+                                            // 失败要让开关退回原状态并明确告知，不能停在"看起来成功"。
+                                            onNotice(
+                                                if (enabled) "「${t.name}」未能启用：frpc 没有接受新配置，请检查日志"
+                                                else "「${t.name}」未能停用：frpc 仍在运行旧配置，请检查日志"
+                                            )
+                                        }
+                                    }
                                 }
                             },
                         )
@@ -244,9 +305,73 @@ fun TunnelsScreen(
     }
 }
 
+/**
+ * 一级列表里的一行服务器。
+ *
+ * 这一层存在的理由：服务器一多，平铺「服务器标题 + 它下面所有隧道」会让列表长得没有边界，
+ * 想改第二台服务器的某条隧道要滑很久。分两级之后一级只回答一个问题——
+ * 哪台服务器有问题（在线几条 / 共几条），点进去才看细节。
+ */
+@Composable
+private fun ServerRow(
+    profile: ServerProfile,
+    phase: Phase,
+    tunnelCount: Int,
+    onlineCount: Int,
+    enabledCount: Int,
+    onClick: () -> Unit,
+) {
+    val p = LocalPalette.current
+    val rt = RuntimeState.runtimeOf(profile.id)
+    SectionCard {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick)
+                .padding(vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    profile.name.ifBlank { "未命名服务器" },
+                    style = MaterialTheme.typography.titleMedium,
+                    color = p.onSurface,
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    if (profile.addr.isBlank()) "还没填地址" else "${profile.addr}:${profile.port}",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontFamily = FontFamily.Monospace,
+                    color = p.faint,
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    if (tunnelCount == 0) "0 条隧道"
+                    else "$tunnelCount 条隧道 · 启用 $enabledCount · 在线 $onlineCount",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = p.onSurfaceVar,
+                )
+                if (!rt.lastError.isNullOrBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        rt.lastError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
+            StatusWord(phase)
+        }
+    }
+}
+
 @Composable
 private fun ServerHeader(
     profile: ServerProfile,
+    tunnelCount: Int,
     phase: Phase,
     error: String?,
     onEdit: () -> Unit,
@@ -254,13 +379,23 @@ private fun ServerHeader(
     val p = LocalPalette.current
     Column(Modifier.padding(top = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                if (profile.addr.isBlank()) "还没填地址" else "${profile.addr}:${profile.port}",
-                style = MaterialTheme.typography.labelLarge,
-                fontFamily = FontFamily.Monospace,
-                color = p.onSurfaceVar,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (profile.addr.isBlank()) "还没填地址" else "${profile.addr}:${profile.port}",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontFamily = FontFamily.Monospace,
+                    color = p.onSurfaceVar,
+                )
+                // 空服务器要显式写「0 条隧道」：它自己就是被这一行救回来的。
+                // 否则删掉最后一条隧道后，这台服务器会静默从列表消失，连编辑入口都点不到。
+                if (tunnelCount == 0) {
+                    Text(
+                        "0 条隧道 · 点右侧铅笔可编辑或删除",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.faint,
+                    )
+                }
+            }
             StatusWord(phase)
             Spacer(Modifier.width(4.dp))
             Icon(
@@ -322,15 +457,10 @@ private fun TunnelCard(
 ) {
     val p = LocalPalette.current
     val ctx = LocalContext.current
-    val localPhase = when {
-        !tunnel.enabled -> Phase.STOPPED
-        status?.ok == true -> Phase.ONLINE
-        status != null && status.err.isNotBlank() -> Phase.FAILED
-        serverPhase == Phase.ONLINE || serverPhase == Phase.STARTING -> Phase.STARTING
-        serverPhase == Phase.RECONNECTING -> Phase.RECONNECTING
-        serverPhase == Phase.FAILED -> Phase.FAILED
-        else -> Phase.STOPPED
-    }
+    // 隧道状态与服务器状态分开算：服务器没登录时这里得到 SERVER_DOWN/SERVER_CONNECTING，
+    // 而不是含糊的「启动中」——这两件事用户要做的事完全不同。
+    val tunnelState = TunnelStatus.derive(tunnel.enabled, status, serverPhase)
+    val localPhase = tunnelState.phase
 
     Box(
         Modifier
@@ -406,7 +536,7 @@ private fun TunnelCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                StatusWord(localPhase)
+                StatusWord(localPhase, label = tunnelState.label)
             }
             if (status?.err?.isNotBlank() == true) {
                 Spacer(Modifier.height(6.dp))

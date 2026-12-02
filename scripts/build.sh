@@ -23,8 +23,10 @@ bash scripts/gw.sh --no-daemon "$TASK"
 
 echo "==> [2/5] 准备 frpc.bin.gz"
 if [ ! -f .bootstrap/frpc.bin.gz ]; then
-    echo "   缺少 .bootstrap/frpc.bin.gz，重新打包"
-    node .bootstrap/pack-frpc.js
+    # 从零可自举：pack-frpc.js 会按 scripts/frpc-meta.json 里的 URL 下载官方发行包，
+    # 校验发行包 sha256 与包内 frpc sha256 后再压成 .gz。不依赖任何本机已存在的字节。
+    echo "   缺少 .bootstrap/frpc.bin.gz，从官方发行包重建"
+    node scripts/pack-frpc.js
 fi
 
 echo "==> [3/5] 注入 lib/arm64-v8a/libfrpc.so"

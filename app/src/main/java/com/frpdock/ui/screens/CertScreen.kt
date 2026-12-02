@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import com.frpdock.core.readAtMost
 import com.frpdock.core.cert.CertChecks
 import com.frpdock.data.TunnelRepository
 import com.frpdock.core.cert.CertImporter
@@ -192,7 +193,18 @@ fun CertScreen() {
                                 color = p.onSurface,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (entry.expired) Chip("已过期", p.error) else Chip("可用", p.online)
+                            val lv = com.frpdock.core.cert.CertExpiry.level(entry.notAfter)
+                            when (lv) {
+                                com.frpdock.core.cert.CertExpiry.Level.EXPIRED ->
+                                    Chip("已过期", p.error)
+                                com.frpdock.core.cert.CertExpiry.Level.SOON ->
+                                    Chip(
+                                        com.frpdock.core.cert.CertExpiry.describe(entry.notAfter),
+                                        p.warn,
+                                    )
+                                com.frpdock.core.cert.CertExpiry.Level.OK ->
+                                    Chip("可用", p.online)
+                            }
                         }
                         Spacer(Modifier.height(6.dp))
                         Text(
@@ -206,6 +218,18 @@ fun CertScreen() {
                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                             color = p.faint,
                         )
+                        val users = remember(entry.id, certs) {
+                            TunnelRepository.tunnelsUsingCert(entry.id)
+                        }
+                        if (users.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "被 ${users.size} 条隧道使用：" +
+                                    users.joinToString("、") { it.name },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = p.onSurfaceVar,
+                            )
+                        }
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "${entry.keyAlg} · ${entry.sigAlg} · 链 ${entry.chainCount} 张" +
@@ -350,15 +374,26 @@ fun CertScreen() {
     // ---- 删除确认 ----
     val del = confirmDelete
     if (del != null) {
+        val users = remember(del.id) { TunnelRepository.tunnelsUsingCert(del.id) }
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("删除证书？") },
             text = {
-                Text(
-                    "「${del.name}」的私钥会被销毁，用到它的隧道会立刻失效。" +
-                        "这一步无法撤销。",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column {
+                    Text(
+                        "「${del.name}」的私钥会被销毁，这一步无法撤销。",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    if (users.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "下面 ${users.size} 条隧道正在用它，删掉后它们会停在「起不来」：" +
+                                users.joinToString("、") { it.name },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = p.error,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -389,7 +424,7 @@ private fun readAll(
 ): List<Pair<String, ByteArray>> {
     return uris.mapNotNull { u ->
         val bytes = runCatching {
-            ctx.contentResolver.openInputStream(u)?.use { it.readNBytes(MAX_CERT_BYTES + 1) }
+            ctx.contentResolver.openInputStream(u)?.use { it.readAtMost(MAX_CERT_BYTES) }
         }.getOrNull()
         if (bytes == null || bytes.isEmpty() || bytes.size > MAX_CERT_BYTES) return@mapNotNull null
         val name = u.lastPathSegment?.substringAfterLast('/')?.ifBlank { null } ?: "cert.pem"

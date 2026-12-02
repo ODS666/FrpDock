@@ -3,6 +3,7 @@ package com.frpdock.import
 import com.frpdock.core.toml.TomlValue
 import com.frpdock.core.toml.TomlException
 import com.frpdock.core.toml.parseToml
+import com.frpdock.core.toml.TomlLiteral
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -248,13 +249,22 @@ object ConfigImporter {
         } ?: throw ImportException("JSON 顶层不是对象")
 
         val warnings = mutableListOf<String>()
+        val transport = root.obj("transport")
         val profile = DraftProfile(
             name = profileName,
             addr = root.string("serverAddr"),
             port = root.string("serverPort")?.toIntOrNull() ?: 7000,
             token = root.obj("auth")?.string("token"),
-            tls = root.obj("transport")?.obj("tls")?.bool("enable") ?: true,
-            tcpMux = root.obj("transport")?.bool("tcpMux") ?: true,
+            tls = transport?.obj("tls")?.bool("enable") ?: true,
+            tcpMux = transport?.bool("tcpMux") ?: true,
+            // 这几项以前在 JSON 路径上是"解析了就丢"：同一份配置写成 toml 能连、写成 json
+            // 连不上（user 为空 → frps 拒连）。TOML 路径早就读了，这里补齐并加回归用例。
+            user = root.string("user"),
+            dnsServer = root.string("dnsServer"),
+            protocol = transport?.string("protocol"),
+            poolCount = transport?.int("poolCount"),
+            disableCustomTLSFirstByte = transport?.obj("tls")?.bool("disableCustomTLSFirstByte"),
+            extras = collectJsonExtras(root, JSON_PROFILE_KNOWN),
         )
 
         val tunnels = mutableListOf<DraftTunnel>()
@@ -264,7 +274,13 @@ object ConfigImporter {
         }
         if (tunnels.isEmpty()) warnings += "这份配置里没有 proxies，导入后不会新增隧道"
 
-        return ImportDraft(ConfigFormat.JSON, profile, tunnels, warnings)
+        return ImportDraft(
+            format = ConfigFormat.JSON,
+            profile = profile,
+            tunnels = tunnels,
+            warnings = warnings,
+            unknownTopLevel = profile.extras.keys.toList(),
+        )
     }
 
     private fun jsonProxyToDraft(o: JsonObject): DraftTunnel {
@@ -292,6 +308,10 @@ object ConfigImporter {
             subdomain = o.string("subdomain"),
             crtPath = crt,
             keyPath = key,
+            // 以前这两项在 JSON 路径上完全没有，加密/压缩的隧道导进来就变成明文直连。
+            useEncryption = o.bool("useEncryption") ?: o.bool("use_encryption"),
+            useCompression = o.bool("useCompression") ?: o.bool("use_compression"),
+            extras = collectJsonExtras(o, JSON_PROXY_KNOWN),
             issues = issues,
         )
     }
@@ -338,7 +358,8 @@ object ConfigImporter {
             dnsServer = common?.get("dns_server"),
             protocol = common?.get("protocol"),
             poolCount = common?.get("pool_count")?.toIntOrNull(),
-            extras = common?.filterKeys { it !in INI_COMMON_KNOWN }.orEmpty(),
+            extras = common?.filterKeys { it !in INI_COMMON_KNOWN }
+                ?.mapValues { (_, v) -> com.frpdock.core.toml.TomlLiteral.fromText(v) }.orEmpty(),
         )
         if (common == null) warnings += "没有 [common] 小节，服务器地址需要手工填"
 
@@ -379,15 +400,57 @@ object ConfigImporter {
             subdomain = kv["subdomain"],
             crtPath = crt,
             keyPath = key,
-            extras = kv.filterKeys { it !in INI_PROXY_KNOWN },
+            extras = kv.filterKeys { it !in INI_PROXY_KNOWN }.mapValues { (_, v) -> com.frpdock.core.toml.TomlLiteral.fromText(v) },
             issues = issues,
         )
     }
 
     // ---- 工具 ------------------------------------------------------------
 
+    /**
+     * 未知键 → TOML 字面量文本。
+     *
+     * 存**字面量文本**而不是 `toString()`：以前存的是 TomlValue 的 Kotlin toString，
+     * 形如 `Str(value=abc)`，导出时原样写回去就是语法错误 —— 等于保存过一次之后
+     * 配置彻底坏掉。这里用 [TomlWrite.value] 转成合法的 TOML 字面量
+     * （字符串带引号、数组 `[..]`、嵌套表用 inline table）。
+     */
     private fun collectExtras(t: TomlValue.Table, known: Set<String>): Map<String, String> =
-        t.map.filterKeys { it !in known }.mapValues { (_, v) -> v.toString() }
+        t.map.filterKeys { it !in known }.mapValues { (_, v) -> com.frpdock.core.toml.TomlWrite.value(v) }
+
+    /**
+     * JSON 的未知键也要带出来，和 TOML 一样。值统一 stringify（对象/数组转 JSON 文本），
+     * 只用于展示与诊断，不参与渲染——真渲染走 toml，未知键由 `TunnelSpec.extras` 原样透传。
+     */
+    private fun collectJsonExtras(o: JsonObject, known: Set<String>): Map<String, String> =
+        o.filterKeys { it !in known }.mapValues { (_, v) -> jsonToTomlLiteral(v) }
+
+    /**
+     * JSON 值 → TOML 字面量。
+     *
+     * 不能用 `v.toString()`：那是 JSON 语法（`{"type":"http"}`），冒号不是 TOML 的
+     * 内联表写法，写回配置后 frpc 解析直接失败（实测报"期望 '='，实际是 ':'"）。
+     * 对象要写成 `{ type = "http" }`，数组要写成 `[ "a", "b" ]`。
+     */
+    private fun jsonToTomlLiteral(v: JsonElement): String = when (v) {
+        is JsonPrimitive -> TomlLiteral.fromText(v.contentOrNull ?: v.toString())
+        is JsonObject -> v.entries.joinToString(", ", "{ ", " }") { (k, vv) ->
+            "${com.frpdock.core.toml.TomlWrite.bareKey(k)} = ${jsonToTomlLiteral(vv)}"
+        }
+        is JsonArray -> v.joinToString(", ", "[", "]") { jsonToTomlLiteral(it) }
+    }
+
+    private val JSON_PROFILE_KNOWN = setOf(
+        "serverAddr", "serverPort", "user", "auth", "transport", "log", "webServer",
+        "loginFailExit", "dnsServer", "natHoleStunServer", "udpPacketSize", "metadatas",
+        "includes", "start", "proxies", "serverName",
+    )
+
+    private val JSON_PROXY_KNOWN = setOf(
+        "name", "type", "localIP", "localIp", "localPort", "remotePort", "customDomains",
+        "subdomain", "plugin", "crtPath", "keyPath", "useEncryption", "use_encryption",
+        "useCompression", "use_compression",
+    )
 
     private fun JsonObject.string(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
     private fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull

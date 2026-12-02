@@ -51,7 +51,7 @@ class FrpcProcess(
             addAll(extraArgs)
             if (relaxedStrictConfig) add("--strict-config=false")
         }
-        Log.i(TAG, "exec: ${cmd.joinToString(" ")} (cwd=${workDir.absolutePath})")
+        Log.i(TAG, "exec: ${com.frpdock.core.Redact.redact(cmd.joinToString(" "))} (cwd=${workDir.absolutePath})")
 
         val pb = ProcessBuilder(cmd)
             .directory(workDir)

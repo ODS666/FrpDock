@@ -19,8 +19,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.frpdock.BuildConfig
+import com.frpdock.core.cert.CertStore
+import com.frpdock.core.readAtMost
+import com.frpdock.data.AppStore
+import com.frpdock.data.Backup
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -53,6 +64,46 @@ fun SettingsScreen() {
     fun applyKeepAlive(block: (KeepAliveSettings) -> KeepAliveSettings) {
         AppSettings.update(block)
         TunnelService.start(ctx, "settings_changed")
+    }
+
+    var notice by remember { mutableStateOf<String?>(null) }
+    var pendingRestore by remember { mutableStateOf<Backup.Envelope?>(null) }
+
+    // 导出：让用户自己选落地位置（SAF），App 不申请存储权限。
+    val exporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val data = TunnelRepository.state.value
+            val certs = runCatching { CertStore.list().size }.getOrDefault(0)
+            val text = Backup.encode(data, BuildConfig.VERSION_NAME, certs, CertStore.nowIso())
+            val ok = runCatching {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+                    ?: error("打不开目标文件")
+            }.isSuccess
+            notice = if (ok) {
+                "已导出：${data.profiles.size} 台服务器、${data.tunnels.size} 条隧道、$certs 张证书"
+            } else {
+                "导出失败：写不进那个位置，换一个目录试试"
+            }
+        }
+    }
+
+    val importer = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val text = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { it.readAtMost(8 * 1024 * 1024) }
+                    ?.toString(Charsets.UTF_8)
+            }.getOrNull()
+            when (val parsed = Backup.decode(text.orEmpty())) {
+                is Backup.Parsed.Ok -> pendingRestore = parsed.envelope
+                is Backup.Parsed.Bad -> notice = "${parsed.title}：${parsed.detail}"
+            }
+        }
     }
 
     Column(
@@ -240,6 +291,44 @@ fun SettingsScreen() {
                 }
             }
 
+            // ------------------------------------------------ 备份 / 恢复
+            SectionCard {
+                Column {
+                    Text("备份与恢复", style = MaterialTheme.typography.titleMedium, color = p.onSurface)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "导出一份 JSON：服务器、隧道、证书的公开信息。可以在换手机或改坏配置后整份装回来。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.faint,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "注意：备份里有 frps 的 token（明文），等同于服务器凭据，别随手发出去。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.warn,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "证书私钥**不在**备份里——它被硬件密钥加密、搬不走。恢复后需要重新导入证书。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = p.faint,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { exporter.launch("frpdock-backup.json") }) {
+                            Text("导出备份", color = p.primary)
+                        }
+                        TextButton(onClick = { importer.launch(arrayOf("application/json", "text/plain", "*/*")) }) {
+                            Text("从备份恢复", color = p.primary)
+                        }
+                    }
+                    notice?.let {
+                        Spacer(Modifier.height(8.dp))
+                        Text(it, style = MaterialTheme.typography.labelSmall, color = p.onSurfaceVar)
+                    }
+                }
+            }
+
             Text(
                 "安装包：${ctx.packageName}",
                 style = MaterialTheme.typography.labelSmall,
@@ -247,6 +336,48 @@ fun SettingsScreen() {
                 modifier = Modifier.padding(bottom = 24.dp),
             )
         }
+    }
+
+    val settingsData by TunnelRepository.state.collectAsStateWithLifecycle()
+    val profileCount = settingsData.profiles.size
+    val tunnelCount = settingsData.tunnels.size
+    val restore = pendingRestore
+    if (restore != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text("用这份备份替换当前配置？") },
+            text = {
+                Column {
+                    Text(
+                        Backup.describe(restore),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.onSurfaceVar,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "当前的 $profileCount 台服务器、$tunnelCount 条隧道会被覆盖。" +
+                            "被覆盖的配置仍可用「撤销上次保存」找回一步。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = p.warn,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRestore = null
+                    scope.launch {
+                        val ok = TunnelRepository.restoreBackup(restore.data)
+                        notice = if (ok) {
+                            "已恢复 ${restore.profiles} 台服务器、${restore.tunnels} 条隧道"
+                        } else {
+                            "恢复失败：这份配置的版本比本机 App 新"
+                        }
+                        if (ok) TunnelService.start(ctx, "restore_backup")
+                    }
+                }) { Text("覆盖", color = p.error) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("取消") } },
+        )
     }
 }
 

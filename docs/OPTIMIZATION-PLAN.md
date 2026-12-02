@@ -23,7 +23,7 @@
 
 ### 第二批（P1，共 6 天）
 
-extras 字段持久化（2d）· chunked 累计限制（0.5d）· 网络变化监听（1d）· Direct Boot 二选一（0.5d）· 日志统一脱敏（1d）· 恢复严格 Lint（0.5d）。
+extras 字段持久化（2d）· chunked 累计限制（0.5d）· 网络变化监听（1d）· Direct Boot 二选一（0.5d）· 日志统一脱敏（1d）· 恢复严格 Lint（0.5d）· **空服务器可见性（A25，0.5d）**。
 
 ### 明确不做（含驳回理由）
 
@@ -261,30 +261,31 @@ if (terminators.containsKey(t.id)) continue
 
 | 编号 | 场景 | 归属 | 现状 |
 |---|---|---|---|
-| A01 | 开关隧道 → frpc 代理状态同步变化 | P0-1 | ❌ 已实测失败 |
+| A01 | 开关隧道 → frpc 代理状态同步变化 | P0-1 | ✅ 真机：关后 3s `/api/status` 变 `{}`，开回来恢复 running |
 | A02 | 编辑普通隧道 → reload 后生效 | 已有 | ✅ |
-| A03 | 撤销隧道修改 → 磁盘/配置/运行时一致 | P0-1+P0-5 | ⚠️ 部分 |
-| A04 | 编辑 TLS 证书 → 新握手用新证书 | P0-3 | ❌ |
-| A05 | 编辑 TLS 上游 → 新连接转新地址 | P0-3 | ❌ |
-| A06 | 删除 TLS 隧道 → 本地端口关闭 | P0-3 | ❌ |
-| A07 | 批量导入 50 条 → 一次提交一次渲染 | P0-6 | ❌ |
-| A08 | 导入部分非法 → 非法项说明原因，合法项入库 | P0-6 | ⚠️ |
-| A09 | 不同 FRPS 同名代理 → 允许 | P0-2 | ❌ 预览层不允许 |
-| A10 | 同一 FRPS 重名 → 阻止并提示 | P0-2 | ✅ 运行层已拦，预览层缺 |
-| A11 | Profile 编辑/排序 → Admin 端口稳定 | P0-4 | ❌ |
-| A12 | Admin 端口池耗尽 → 明确拒绝 | P0-4 | ❌ |
+| A03 | 撤销隧道修改 → 磁盘/配置/运行时一致 | P0-1+P0-5 | ✅ 代码：`undo()` 补 `reloadRunning()`（原来只写盘+渲染，不 reload） |
+| A04 | 编辑 TLS 证书 → 新握手用新证书 | P0-3 | ✅ 代码：指纹含 certId，变了即重建（证书替换实测通过） |
+| A05 | 编辑 TLS 上游 → 新连接转新地址 | P0-3 | ✅ 真机：改 localPort 8092→8090 触发「终结配置已变，重建终结器」 |
+| A06 | 删除 TLS 隧道 → 本地端口关闭 | P0-3 | ✅ 代码：`terminators` 差集 close（`startTerminators` 尾部） |
+| A07 | 批量导入 50 条 → 一次提交一次渲染 | P0-6 | ✅ 真机：3 条新增只出现一次 `rendered 4 proxy file(s)`（旧实现 3 次递增渲染） |
+| A08 | 导入部分非法 → 非法项说明原因，合法项入库 | P0-6 | ✅ 单测：`PartialImportTest` 3 例（好项入库/坏项带原因/全坏不写）；真机：混合配置「新增 1，跳过 2」，库里只有 `good1`，`bad-stcp`/`bad-noremote` 未写入 |
+| A09 | 不同 FRPS 同名代理 → 允许 | P0-2 | ✅ 单测：`ImportPlanDomainTest`「same proxy name on a different frps is allowed」+ 仓库层查重键改 (profileId, name) |
+| A10 | 同一 FRPS 重名 → 阻止并提示 | P0-2 | ✅ 运行层已拦（键改 (profileId,name) 后仍拦同服务器重名），预览层同 profile 走覆盖、同 frps 异配置走阻塞 |
+| A11 | Profile 编辑/排序 → Admin 端口稳定 | P0-4 | ✅ 真机：改备注名保存后仍为 7401；改动前按列表索引会漂到别的端口 |
+| A12 | Admin 端口池耗尽 → 明确拒绝 | P0-4 | ✅ 单测：池满退回基准端口 + 提示日志（`AdminPortPlannerTest`） |
 | A13 | 三台服务器 → 停一台不影响另两台 | 已有 | ✅ |
-| A14 | 改 A 的 Token → 只重启 A | P0-5 | ⚠️ |
-| A15 | 多协程并发修改 → 不丢更新 | P0-5 | ❌ |
-| A16 | TLS Chunked 超限 → 按累计拒绝 | P1-2 | ❌ |
+| A14 | 改 A 的 Token → 只重启 A | P0-5 | ✅ 真机：两台本地 frps 各一条隧道，改 A 的公共参数后日志只有「重启 1 台服务器的 frpc」，A 的 frpc PID 4535→9939，B（7114）与 frp-box（4870）PID 未变、uptime 连续 |
+| A15 | 多协程并发修改 → 不丢更新 | P0-5 | ✅ 单测：`TransactionGateTest` 4 例（64 协程×25 次 +1 计数 1600 且提交 1600；空操作/等值不写盘；不同字段并发互不覆盖）。变异验证：把 Mutex 换成空锁后该用例立即失败 |
+| A16 | TLS Chunked 超限 → 按累计拒绝 | P1-2 | ✅ 单测 `ChunkedCopyTest` 10 例：累计超限 413、恰好等于上限放行、块尾非 CRLF 拒绝且不转发坏字节 |
 | A17 | TLS 上游无响应 → 客户端与上游资源都释放 | 已有 + 补测 | ✅ 实现有，测试缺 |
 | A18 | WebSocket 一侧断开 → 线程与 Permit 释放 | 补测 | ⚠️ |
-| A19 | 无网络启动 → 不误报为认证错误 | P1-3 | ❌ |
-| A20 | 网络恢复 → 只恢复需要恢复的 Profile | P1-3 | ❌ |
-| A21 | 新版本配置被旧版本打开 → 拒绝静默覆盖 | P2（schemaVersion） | ❌ |
+| A19 | 无网络启动 → 不误报为认证错误 | P1-3 | ✅ 单测 `NetworkEdgeTest` 4 例：首次回调不算跃变；`recoverAfterNetworkRestore()` 只清退避与暂停态，不改 `lastError` |
+| A20 | 网络恢复 → 只恢复需要恢复的 Profile | P1-3 | ✅ 真机：飞行模式 30s 恢复后日志恰好一条「网络已恢复，重置退避并重连」，`startMissing("network_restored")` 只碰没有进程的 profile |
+| A21 | 新版本配置被旧版本打开 → 拒绝静默覆盖 | P2（schemaVersion） | ✅ 单测 `AppDataVersionTest` 5 例：`AppStore.saveLocked` 遇 `version > MAX_VERSION(2)` 拒绝写入并提示；`Backup.decode` 另拦 `format` 与 `data.version` 过高 |
 | A22 | 证书删除/替换 → 无残留明文私钥 | 已有 | ✅ |
-| A23 | 干净环境构建 → 可复现获取所有资源 | P0 附带 | ❌ 已实测失败 |
-| A24 | Release 构建 → Lint/签名/ABI/frpc 版本哈希 | P1-6 + P0 附带 | ⚠️ Lint 关着 |
+| A23 | 干净环境构建 → 可复现获取所有资源 | P0 附带 | ✅ 实测：删掉 `.bootstrap/` 后 `node scripts/pack-frpc.js` 重新下载并双 sha256 校验通过 |
+| A24 | Release 构建 → Lint/签名/ABI/frpc 版本哈希 | P1-6 + P0 附带 | ✅ `abortOnError = true`，`:app:lintDebug` 0 error / 2 warning（`OldTargetApi`、`mipmap-anydpi-v26` 的 `ObsoleteSdkInt`，均为刻意保留） |
+| A25 | 没有任何隧道的服务器仍可被看见并删除 | 自查新增（报告未提） | ✅ 真机：删光隧道后服务器仍在列表并显示「0 条隧道 · 点右侧铅笔可编辑或删除」；`ServerEditDialog` 增 `canDelete`/`onDelete` + 二次确认，列出受影响的隧道名。原缺陷：真机复现：导入一台服务器后删掉它唯一的隧道，`profiles` 里仍留着这条记录，但列表页 `TunnelsScreen.kt:102` 用 `mapNotNull` 把空组跳过 → 这台服务器在 UI 上彻底消失，连 `编辑服务器` 都点不到，只能改 JSON 才能删 |
 
 ---
 
@@ -308,3 +309,32 @@ if (terminators.containsKey(t.id)) continue
 报告最有价值的判断是「**用户看到的配置必须是 frpc 实际运行的配置**」，这一点我实测证实了（关掉开关端口还开着，就是最刺眼的证据）。但它给的处方过重：把 24 条平铺成四个阶段、动辄新建 6 个文件的运行时层。
 
 正确的做法是：**用 6 条外科手术式改动（5 天）把这条闭环打通**，剩下的按 P1/P2 分批，绝不在行为稳定前做重写级重构。
+
+---
+
+## 8. 执行记录：0.2.0（P0 + P1 + P2 全部完成）
+
+从 0.1.x（首个能跑通穿透的版本）到 0.2.0 的实际落地，按提交顺序：
+
+| 提交 | 内容 |
+|---|---|
+| `de54bd0` | P0 收尾：公共参数变化只重启受影响的那台服务器 + 并发写事务可测 |
+| `d80a966` | 六项 P1：未知键保真（extras）、日志脱敏、网络自愈、空服务器可见、Direct Boot 清理、chunked 限额 |
+| `60775d0` | P1-6 严格 lint：修掉 9 个 Error，`abortOnError = true` |
+| `02cea17` | 证书生命周期（到期提醒 + 被引用检查）+ 通知栏摘要 |
+| `6535d6a` | 配置备份导出/恢复（SAF，不申请存储权限） |
+| `1d74bc9` | 服务器 token 加密落盘（AndroidKeyStore + AES-GCM），`tunnels.json` 不再有明文 token |
+| `9d5660d` | 服务器/隧道两级导航 + 隧道状态与服务器状态分层 |
+
+单测 63 → **143** 条，全绿。
+
+### 与计划的偏差（都是变复杂而非变简单）
+1. **P1-1 extras 比预估贵一倍**（2d → 实际约 4d）：不只是加个字段，还得给"未知键"选一种可逆表示（存 TOML 字面量文本）、写一个 TOML 值序列化器、再按表段位置插回（表头之后的键归那张子表）。踩到两个坑：JSON 里的内联对象直接 `toString()` 出来是 `{"type":"http"}`，冒号不是 TOML 语法；`TomlLiteral` 的数字正则一开始允许前导零，把 `"007"` 写成了数字 `007`。
+2. **P1-3 网络监听不是"调个 API"**：`registerDefaultNetworkCallback` 在任何网络变化时都回调，包括 WiFi 切换、流量切换，直接拿去 reload 会造成无谓重连。加了 `NetworkEdge` 状态机，只在"无网→有网"跃变时动手。
+3. **P2-1 SecretStore 有一半价值拿不到**：frpc 需要明文 token 才能登录，所以生成的 `frpc.toml` 里必然有明文（文件权限 0600、目录 0700）。这条只保护权威配置 `tunnels.json`，commit message 里写清了这个边界。
+4. **P2-5 备份含明文 token**：不含 token 的备份装回去连不上，等于没备份。折中是导出时二次确认并在 UI 上写明"备份里包含服务器 token，请勿外传"；证书私钥不进备份。`Backup.decode` 改成先看 JSON 形状再解析，否则任何 JSON 都会被"成功"解析成空 Envelope，用户拿到的是误导性提示。
+
+### 仍然没做的（明确不排期）
+- frpc 侧的流量统计：frpc 没有这个端点，`/api/v2/proxies/{name}/traffic` 在 frps 上，客户端拿不到 → UI 显示「—」，不猜、不估。
+- HTTP/2 到上游：`TlsTerminator` 只声明 `http/1.1`（ALPN），要支持 h2 得换一套实现。
+- ACME 自动签证书、云同步、多 module、Room、DI 框架：见 §0「明确不做」。

@@ -21,8 +21,8 @@ android {
         applicationId = "com.frpdock"
         minSdk = 26
         targetSdk = 36
-        versionCode = 100
-        versionName = "0.1.0"
+        versionCode = 200
+        versionName = "0.2.0"
     }
 
     androidResources {
@@ -100,8 +100,19 @@ android {
     }
 
     lint {
-        abortOnError = false
+        // 严格模式：lint 一旦报 Error 就让构建失败，别等发布前才发现
+        // （P1 审计里 9 个 Error 里有 2 个是 minSdk 26 上必崩的 NewApi 调用）。
+        abortOnError = true
+        // release 变体不重复跑 lint：同一份源码，debug 已经查过，纯浪费 2 分钟。
         checkReleaseBuilds = false
+        warningsAsErrors = false
+        // 这几类是"有新版本可用"的提示，与本项目刻意钉版本的决策冲突，
+        // 留着只会淹没真问题。升级决策走 docs/BUILD-NOTES.md 的版本钉值表。
+        disable += listOf(
+            "GradleDependency",
+            "NewerVersionAvailable",
+            "AndroidGradlePluginVersion",
+        )
     }
 }
 

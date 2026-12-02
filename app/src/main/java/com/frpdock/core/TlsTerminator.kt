@@ -116,7 +116,12 @@ class TlsTerminator(
             return false
         }
         ss.needClientAuth = false
-        ss.sslParameters = SSLParameters().apply { applicationProtocols = arrayOf("http/1.1") }
+        // ALPN 只声明 h1：终结器只做 HTTP/1.1 与 WebSocket，声明 h2 会诱使客户端
+        // 直接上帧协议，而终结器没有实现。setApplicationProtocols 要 API 29，
+        // 26~28 上不声明（客户端退回 h1，行为一致）。
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            ss.sslParameters = SSLParameters().apply { applicationProtocols = arrayOf("http/1.1") }
+        }
         server = ss
         running.set(true)
         bound = true
@@ -304,7 +309,7 @@ class TlsTerminator(
             (hGet("Sec-WebSocket-Key")?.let { runCatching { android.util.Base64.decode(it.trim(), android.util.Base64.DEFAULT).size == 16 }.getOrDefault(false) } ?: false) &&
             bodyLen == null && !chunkedReq
         // 请求行可能带 ?token=… 之类的敏感 query，不进 logcat。
-        Log.i(tag, "[tls] 请求 " + headMethod + " " + parts[1].substringBefore('?') + " bodyLen=" + bodyLen)
+        Log.i(tag, "[tls] 请求 " + headMethod + " " + com.frpdock.core.Redact.redact(parts[1]) + " bodyLen=" + bodyLen)
         val up = try {
             Socket().apply {
                 connect(java.net.InetSocketAddress(upstreamIp, upstreamPort), UPSTREAM_CONNECT_TIMEOUT)
@@ -381,14 +386,18 @@ class TlsTerminator(
             }
             // 上游 100/103 等 informational 不是最终响应：原样转发（不加 Connection），继续读下一段头。
             // 之前把它当完整响应，真正的 200 被丢掉，客户端挂到 30s watchdog。
-            while (respHead != null && isInformational(respHead!!)) {
-                val rh = respHead!!
+            // Kotlin 2.x 对 `var x: String?` 在 while 条件里做不了智能转换，这里显式取值，
+            // 免得写成 `respHead!!`（编译期会报"非空类型上多余的断言"）。
+            while (true) {
+                val rh = respHead ?: break
+                if (!isInformational(rh)) break
                 if (hasBareControl(rh)) { writeSimple(cout, 502, "Bad Gateway", "上游响应头异常"); return HandleResult.Close }
                 cout.write((rh + "\r\n").toByteArray(Charsets.ISO_8859_1))
                 cout.flush()
                 respHead = readHead(uin) ?: run { writeSimple(cout, 504, "Gateway Timeout", "本地服务无响应"); return HandleResult.Close }
             }
-            val finalRespHead: String = respHead ?: run { writeSimple(cout, 504, "Gateway Timeout", "本地服务无响应"); return HandleResult.Close }
+            // 循环只会因 rh 非空而 break（null 分支直接 return），所以这里已是非空。
+            val finalRespHead: String = respHead
             if (hasBareControl(finalRespHead)) {
             writeSimple(cout, 502, "Bad Gateway", "上游响应头异常")
             return HandleResult.Close
@@ -653,38 +662,8 @@ class TlsTerminator(
      * @return 是否读到完整的 0 块；false 表示分块帧损坏（超大/负数/截断），连接必须关闭，
      *   否则残余字节会被当成下一个请求解析（自造走私）。
      */
-    private fun copyChunked(inp: InputStream, out: OutputStream): Boolean {
-        while (true) {
-            val line = readLine(inp) ?: return false
-            out.write(line.toByteArray(Charsets.ISO_8859_1))
-            out.flush()
-            // 用无符号解析，避免 "FFFFFFFF" 变 null、"-1" 变负值绕过判断
-            val size = line.trim().substringBefore(';').trim().toLongOrNull(16) ?: return false
-            if (size < 0 || size > MAX_BODY_BYTES) return false
-            if (size == 0L) {
-                var trailerBytes = 0
-                while (true) {
-                    val t = readLine(inp) ?: return false
-                    trailerBytes += t.length
-                    if (trailerBytes > 8 * 1024) return false
-                    out.write(t.toByteArray(Charsets.ISO_8859_1))
-                    if (t == "\r\n" || t == "\n") break
-                }
-                out.flush()
-                return true
-            }
-            if (!copyExactly(inp, out, size)) return false
-            val crlf = ByteArray(2)
-            var got = 0
-            while (got < 2) {
-                val r = inp.read(crlf, got, 2 - got)
-                if (r < 0) return false
-                got += r
-            }
-            out.write(crlf)
-            out.flush()
-        }
-    }
+    private fun copyChunked(inp: InputStream, out: OutputStream): Boolean =
+        ChunkedCopy.copy(inp, out, MAX_BODY_BYTES)
 
     private fun readLine(inp: InputStream): String? {
         val sb = StringBuilder()

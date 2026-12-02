@@ -21,6 +21,12 @@ object ConfigRenderer {
     const val PROXY_DIR = "proxies.d"
     const val ADMIN_PORT = 7400
 
+    /** renderCommon 自己负责的顶层键，extras 里出现同名键时必须跳过。 */
+    private val COMMON_KNOWN = setOf(
+        "serverAddr", "serverPort", "user", "dnsServer", "loginFailExit",
+        "udpPacketSize", "includes", "auth", "transport", "log", "webServer",
+    )
+
     fun renderCommon(profile: ServerProfile, adminPort: Int = ADMIN_PORT): String = buildString {
         appendLine("# 由 FrpDock 生成，请勿手工编辑：每次启动都会覆盖。")
         appendLine("# server: ${profile.name.commentSafe()}")
@@ -33,6 +39,8 @@ object ConfigRenderer {
         appendLine("loginFailExit = false")
         appendLine("udpPacketSize = 1500")
         appendLine("includes = [\"$PROXY_DIR/*.toml\"]")
+        // 顶层 extras 必须在任何 [表] 之前；写在其后就不再是顶层键。
+        appendExtras(profile.extras, COMMON_KNOWN)
         appendLine()
         appendLine("[auth]")
         appendLine("method = \"token\"")
@@ -88,6 +96,29 @@ object ConfigRenderer {
         }
     }
 
+    /** 代理层各渲染器自己负责的键，extras 里出现同名键时必须跳过。 */
+    private val PROXY_KNOWN = setOf(
+        "name", "type", "localIP", "localPort", "remotePort", "customDomains",
+        "subdomain", "transport", "plugin",
+    )
+
+    /**
+     * 把导入时保留的未知键原样写回。
+     *
+     * 两条硬约束：
+     * 1. **位置**：必须写在本表所有已知键之后、任何子表（[proxies.transport]、
+     *    [proxies.plugin]）之前。表头一旦出现，后面的键就归那张子表，位置错了语义就变了。
+     * 2. **不覆盖已知键**：万一某个 extras 的键和已知键同名（例如老版本存过的 type），
+     *    跳过它——否则同一张表里出现两个同名键，TOML 解析直接报重复键。
+     */
+    private fun StringBuilder.appendExtras(extras: Map<String, String>, known: Set<String> = emptySet()) {
+        val usable = extras.filterKeys { it !in known && it.isNotBlank() }
+        if (usable.isEmpty()) return
+        for ((k, literal) in usable) {
+            appendLine("${com.frpdock.core.toml.TomlWrite.bareKey(k)} = $literal")
+        }
+    }
+
     /**
      * 代理级传输选项。
      *
@@ -119,6 +150,7 @@ object ConfigRenderer {
             if (t.tlsTerminate) {
                 appendLine("# 本机 TLS 终结（证书 ${t.certId.orEmpty().commentSafe()}）→ ${t.localIp.commentSafe()}:${t.localPort}")
             }
+            appendExtras(t.extras, PROXY_KNOWN)
             appendProxyTransport(t)
         }
     }
@@ -137,6 +169,7 @@ object ConfigRenderer {
                 appendLine("customDomains = [${domains.joinToString(", ") { "\"${it.esc()}\"" }}]")
             }
             t.subdomain?.takeIf { it.isNotBlank() }?.let { appendLine("subdomain = \"${it.esc()}\"") }
+            appendExtras(t.extras, PROXY_KNOWN)
             appendProxyTransport(t)
         }
     }
@@ -164,6 +197,7 @@ object ConfigRenderer {
                 appendLine("customDomains = [${domains.joinToString(", ") { "\"${it.esc()}\"" }}]")
             }
             t.subdomain?.takeIf { it.isNotBlank() }?.let { appendLine("subdomain = \"${it.esc()}\"") }
+            appendExtras(t.extras, PROXY_KNOWN)
             appendProxyTransport(t)
             appendLine()
             appendLine("[proxies.plugin]")

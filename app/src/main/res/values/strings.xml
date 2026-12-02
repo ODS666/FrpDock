@@ -4,6 +4,4 @@
     <string name="notif_channel_service">隧道服务</string>
     <string name="notif_channel_service_desc">保持隧道连接时显示的常驻通知</string>
     <string name="notif_title_running">隧道运行中</string>
-    <string name="notif_title_stopped">隧道已停止</string>
-    <string name="notif_action_stop">停止</string>
 </resources>

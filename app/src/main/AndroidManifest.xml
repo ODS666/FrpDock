@@ -25,7 +25,6 @@
             android:name=".MainActivity"
             android:launchMode="singleTop"
             android:exported="true"
-            android:label="@string/app_name"
             android:theme="@style/Theme.FrpDock">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -65,8 +64,14 @@
             android:enabled="true"
             android:exported="true">
             <intent-filter>
+                <!--
+                     只留 BOOT_COMPLETED（用户解锁后才投递）。
+                     原先还注册了 LOCKED_BOOT_COMPLETED，但那是 Direct Boot 阶段：
+                     此时 CE 存储（tunnels.json / 证书 / token）根本读不到，frpc 起来了也连不上，
+                     只会在通知栏制造一个「服务在跑但其实什么都没做」的假象。
+                     而且 receiver 没声明 directBootAware，这条广播本来也不会送达 —— 是条死代码。
+                -->
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>

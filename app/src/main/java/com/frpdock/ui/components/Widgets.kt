@@ -131,7 +131,7 @@ val Phase.label: String
     }
 
 @Composable
-fun StatusWord(phase: Phase, modifier: Modifier = Modifier) {
+fun StatusWord(phase: Phase, modifier: Modifier = Modifier, label: String = phase.label) {
     val color by animateColorAsState(
         targetValue = phaseColor(phase),
         animationSpec = Motion.colorShift(),
@@ -143,7 +143,7 @@ fun StatusWord(phase: Phase, modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         StatusGlyph(phase)
-        Text(phase.label, color = color, style = MaterialTheme.typography.bodySmall)
+        Text(label, color = color, style = MaterialTheme.typography.bodySmall)
     }
 }
 

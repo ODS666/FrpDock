@@ -83,6 +83,8 @@ object ImportPlanner {
             poolCount = draft.profile.poolCount ?: existingProfile.poolCount,
             disableCustomTLSFirstByte = draft.profile.disableCustomTLSFirstByte
                 ?: existingProfile.disableCustomTLSFirstByte,
+            // 本次导入没带未知键时保留服务器上原有的，避免「再导入一份别的配置」把旧 extras 清空。
+            extras = if (draft.profile.extras.isEmpty()) existingProfile.extras else draft.profile.extras,
         ) ?: ServerProfile(
             id = UUID.randomUUID().toString(),
             name = profileName.ifBlank { draft.profile.name.ifBlank { addr } },
@@ -96,6 +98,7 @@ object ImportPlanner {
             protocol = draft.profile.protocol?.takeIf { it.isNotBlank() } ?: "tcp",
             poolCount = draft.profile.poolCount ?: 0,
             disableCustomTLSFirstByte = draft.profile.disableCustomTLSFirstByte,
+            extras = draft.profile.extras,
         )
         if (existingProfile != null && !draft.profile.token.isNullOrBlank() &&
             draft.profile.token != existingProfile.token
@@ -103,17 +106,27 @@ object ImportPlanner {
             warnings += "服务器已存在，token 会更新为本次配置里的值"
         }
         if (draft.unknownTopLevel.isNotEmpty()) {
-            warnings += "有 ${draft.unknownTopLevel.size} 个键本 App 不识别，不会写进配置：" +
+            warnings += "有 ${draft.unknownTopLevel.size} 个键本 App 不识别，会原样保留并写回配置：" +
                 draft.unknownTopLevel.take(5).joinToString("、") +
                 if (draft.unknownTopLevel.size > 5) " 等" else ""
         }
 
-        // 域名占用表：域名 → 占用它的隧道名
+        // 唯一性是**按 frps 实例**算的：代理名与域名只要求在同一台 frps 上唯一，
+        // 两台不同服务器的隧道完全可以同名（旧实现拿全局表查重，会把合法导入判成冲突，
+        // 而且运行层的 upsertTunnels 也按全局查重 → 两边一起错）。
+        val sameServerProfileIds = data.profiles
+            .filter { it.addr == addr && it.port == draft.profile.port }
+            .map { it.id }
+            .toSet() + profile.id
+
+        // 域名占用表：域名 → 占用它的隧道名（只统计同一台 frps 上的）
         val domainOwner = mutableMapOf<String, String>()
-        data.tunnels.forEach { t -> t.customDomains.forEach { d -> domainOwner[d.lowercase()] = t.name } }
+        data.tunnels.filter { it.profileId in sameServerProfileIds }
+            .forEach { t -> t.customDomains.forEach { d -> domainOwner[d.lowercase()] = t.name } }
 
         val items = draft.tunnels.map { d ->
-            val sameName = data.tunnels.firstOrNull { it.name == d.name }
+            val sameName = data.tunnels
+                .firstOrNull { it.name == d.name && it.profileId in sameServerProfileIds }
 
             when {
                 !d.supported -> PlannedTunnel(
@@ -163,7 +176,7 @@ object ImportPlanner {
                     draft = d,
                     decision = ImportDecision.SKIP,
                     selectable = false,
-                    note = "名字被另一台服务器上的隧道「${sameName.name}」占用（frps 要求全局唯一）",
+                    note = "名字被同一台 frps 上的另一份配置「${sameName.name}」占用（同一台服务器要求全局唯一）",
                 )
 
                 else -> {
@@ -194,10 +207,14 @@ object ImportPlanner {
     }
 
     /**
-     * 执行导入。逐条 upsert，一条失败不影响其它条——把失败汇总回给 UI。
+     * 执行导入。**一次落盘、一次渲染**。
      *
-     * 不在这里 reload：调用方（导入页）在拿到结果后统一 reload 一次，
-     * 避免 N 条隧道触发 N 次 reload。
+     * 旧实现逐条 `upsertTunnel`：导入 30 条就触发 30 次 `AppStore.save`（每次写文件 +
+     * 双备份）与 30 次 `renderAll`（每次递归删 proxies.d 再重写），中端机上肉眼可见地卡，
+     * 而且中途失败会留下"导入了一半"的状态。现在先把要写的一条批处理成一个列表，
+     * 交给 `upsertTunnels` 一次写完——它内部会整体查重，重名则整体拒绝、不做部分写入。
+     *
+     * 不在这里 reload：调用方（导入页）在拿到结果后统一 reload 一次。
      */
     suspend fun apply(plan: ImportPlan, selected: Set<String>): ImportResult {
         val failures = mutableListOf<String>()
@@ -207,27 +224,29 @@ object ImportPlanner {
         TunnelRepository.upsertProfile(current)
         if (plan.profileIsNew) TunnelRepository.setActiveProfile(current.id)
 
-        var added = 0
         var overwritten = 0
-        var skipped = 0
+        val selectedItems = pendingOf(plan, selected)
+        val skipped = plan.items.size - selectedItems.size
+        val pending = selectedItems.map { it.spec }
+        val kinds = selectedItems.map { it.decision }
 
-        plan.items.forEach { item ->
-            if (item.decision == ImportDecision.SKIP) {
-                skipped++
-                return@forEach
-            }
-            if (item.draft.name !in selected) {
-                skipped++
-                return@forEach
-            }
-            val spec = toSpec(item, profileId = current.id)
-            val ok = TunnelRepository.upsertTunnel(spec)
-            if (!ok) {
-                failures += "${item.draft.name}：${RuntimeState.runtimeOf(current.id).lastError ?: "保存失败"}"
-            } else if (item.decision == ImportDecision.OVERWRITE) {
-                overwritten++
+        var added = 0
+        if (pending.isNotEmpty()) {
+            if (TunnelRepository.upsertTunnels(pending)) {
+                kinds.forEach { k -> if (k == ImportDecision.OVERWRITE) overwritten++ else added++ }
             } else {
-                added++
+                // 批量被整体拒绝（典型：代理名与现有条目重名）。逐条重试一次，把真正失败
+                // 的那几条挑出来告诉用户，其余照常导入——比"全部失败"更有用。
+                pending.forEachIndexed { i, spec ->
+                    val ok = TunnelRepository.upsertTunnel(spec)
+                    if (!ok) {
+                        failures += "${spec.name}：${RuntimeState.runtimeOf(current.id).lastError ?: "保存失败"}"
+                    } else if (kinds[i] == ImportDecision.OVERWRITE) {
+                        overwritten++
+                    } else {
+                        added++
+                    }
+                }
             }
         }
 
@@ -245,6 +264,21 @@ object ImportPlanner {
         return x in ConfigRenderer.ADMIN_PORT..(ConfigRenderer.ADMIN_PORT + 31) ||
             x in 20001..20100
     }
+
+    /** 会真正写进库的一条（草稿 + 它的决策）。 */
+    internal data class SelectedTunnel(val spec: TunnelSpec, val decision: ImportDecision)
+
+    /**
+     * 从计划里挑出「这次真会写库」的条目。
+     *
+     * 抽成纯函数是为了能断言：一份半合法的配置里，坏的那几条被跳过、好的那几条照常入库。
+     * 这条链最容易被"一刀切"式改动破坏（比如某次重构让每条 SKIP 都抛异常，
+     * 结果用户导 20 条有 1 条类型不支持就整份失败）。
+     */
+    internal fun pendingOf(plan: ImportPlan, selected: Set<String>): List<SelectedTunnel> =
+        plan.items
+            .filter { it.decision != ImportDecision.SKIP && it.draft.name in selected }
+            .map { SelectedTunnel(toSpec(it, profileId = plan.profile.id), it.decision) }
 
     private fun toSpec(item: PlannedTunnel, profileId: String): TunnelSpec {
         val d = item.draft
@@ -270,6 +304,15 @@ object ImportPlanner {
             // 覆盖导入时保留用户手工停用的状态：否则一次同名导入就会把
             // 用户特意关掉的隧道重新发布到公网。
             enabled = item.existing?.enabled ?: true,
+            // 覆盖导入时保留 TLS 终结设置：这些是用户在编辑页手工配的，导入草稿里没有
+            // 对应字段，不保留就会被静默清空（表现为"改天重新导入一次，HTTPS 就不通了"）。
+            tlsTerminate = item.existing?.tlsTerminate ?: false,
+            tlsPort = item.existing?.tlsPort,
+            certId = item.existing?.certId,
+            // 导入时本 App 不认识的代理级键（plugin / metadatas / healthCheck …）原样带走，
+            // 渲染时按 TOML 字面量写回去。覆盖导入时若新配置没带 extras，保留旧值：
+            // 用户往往只是改个端口，不该顺手把别处配的 healthCheck 抹掉。
+            extras = if (d.extras.isEmpty()) item.existing?.extras.orEmpty() else d.extras,
         )
     }
 }

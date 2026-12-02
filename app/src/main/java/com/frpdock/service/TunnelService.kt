@@ -15,6 +15,7 @@ import com.frpdock.MainActivity
 import com.frpdock.R
 import com.frpdock.core.FrpcLog
 import com.frpdock.core.AppSettings
+import com.frpdock.core.NotifSummary
 import com.frpdock.core.FrpcAdminClient
 import com.frpdock.core.FrpcProcess
 import com.frpdock.core.TlsTerminator
@@ -76,6 +77,13 @@ class TunnelService : Service() {
 
     private val slots = HashMap<String, Slot>()
 
+    /**
+     * 网络恢复的边沿检测。只用它判「刚刚从没网变成有网」，
+     * 不在每次回调里动手——frpc 自己会重连，我们插手太频繁只会互相打架。
+     */
+    private val networkEdge = com.frpdock.core.NetworkEdge()
+    private var networkCallback: android.net.ConnectivityManager.NetworkCallback? = null
+
 
     private fun slotOf(profileId: String): Slot = synchronized(slots) {
         slots.getOrPut(profileId) { Slot() }
@@ -84,6 +92,55 @@ class TunnelService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        registerNetworkMonitor()
+    }
+
+    /**
+     * 监听默认网络的变化（API 26+ 只能用回调，CONNECTIVITY_ACTION 不能 manifest 注册）。
+     *
+     * 做的事只有一件：**网络恢复那一刻**，把处于退避/暂停的服务器放出来重连一次。
+     * 不接管 frpc 自身的重连逻辑——它有自己的心跳与重试，重复干预会让状态更难判断。
+     */
+    private fun registerNetworkMonitor() {
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager ?: return
+        val cb = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                val has = runCatching { cm.activeNetwork != null }.getOrDefault(true)
+                if (networkEdge.onUpdate(has)) {
+                    RuntimeState.log("网络已恢复，重置退避并重连")
+                    scope.launch { recoverAfterNetworkRestore() }
+                }
+            }
+
+            override fun onLost(network: android.net.Network) {
+                // 立刻标成「没网」，这样下一次 onAvailable 才算一次真正的恢复。
+                networkEdge.onUpdate(false)
+            }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }
+            .onSuccess { networkCallback = cb }
+            .onFailure { Log.w(TAG, "注册网络回调失败：${it.javaClass.simpleName}") }
+    }
+
+    /**
+     * 网络回来之后：把退避与暂停清零，让 startMissing 真的会去连。
+     *
+     * 为什么必须清 `pausedUntil`：断网时每台都会连续登录失败，退避会把它们
+     * 暂停到几分钟之后；网络回来了却还在「暂停中」，用户看到的就是「明明有网却一直连不上」，
+     * 只能手动点一下。这是断网场景最刺眼的一条。
+     */
+    private suspend fun recoverAfterNetworkRestore() {
+        if (userStopped) return
+        synchronized(slots) {
+            for (s in slots.values) {
+                s.attempt = 0
+                s.loginFailures = 0
+                s.pausedUntil = 0L
+                s.resumeJob?.cancel()
+                s.resumeJob = null
+            }
+        }
+        startMissing("network_restored")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -109,11 +166,22 @@ class TunnelService : Service() {
         userStopped = false
         frpcRunning = true
 
-        if (intent?.getBooleanExtra(EXTRA_RESTART, false) == true) {
+        val onlyProfiles = intent?.getStringArrayExtra(EXTRA_RESTART_PROFILES)
+        if (onlyProfiles != null) {
+            // 只有这几台服务器的公共参数变了：只换它们的进程。改 A 的 token 让 B 也断流，
+            // 在隧道同时在线的场景里就是一次没必要的全站闪断。
+            scope.launch { restartProfiles(onlyProfiles.toSet(), reason) }
+        } else if (intent?.getBooleanExtra(EXTRA_RESTART, false) == true) {
             scope.launch { restartAll(reason) }
         } else {
             scope.launch { startMissing(reason) }
         }
+        // 终结器必须与 startMissing 解耦：startMissing 在「所有服务器都已就绪」时会提前 return，
+        // 而它的 startTerminators() 在那之后才执行。于是改一条隧道的本地端口 / 换证书时
+        // （frpc 不用重启，走的正是这条「已就绪」路径），proxies.d 里的片段已经指向新端口，
+        // 旧的终止器却还听着老端口转发给老上游——公网那头就是 502。
+        // startTerminators() 本身按配置指纹幂等对账，这里独立跑一次即可。
+        scope.launch { reconcileTerminators() }
         ensurePolling()
         return START_STICKY
     }
@@ -175,6 +243,29 @@ class TunnelService : Service() {
         if (started == 0) {
             RuntimeState.log("没有需要启动的服务器（$reason）")
         }
+    }
+
+    /** 只换这几台服务器的进程，其余保持不动。 */
+    private suspend fun restartProfiles(ids: Set<String>, reason: String) {
+        val touched = synchronized(slots) {
+            ids.mapNotNull { id ->
+                val s = slots[id] ?: return@mapNotNull null
+                s.replacing = true
+                runCatching { s.process?.stop() }
+                s.process = null
+                s.attempt = 0
+                RuntimeState.setProxies(id, emptyList())
+                id
+            }
+        }
+        if (touched.isNotEmpty()) {
+            RuntimeState.log("服务器参数变化，重启 ${touched.size} 台服务器的 frpc（$reason）")
+        }
+        // startMissing 只拉起「该起但没进程」的服务器，所以这里不会碰其它的。
+        startMissing(reason)
+        // 被停掉的 profile 可能已经没有任何隧道了：对账一次把它的终结器收掉。
+        reconcileTerminators()
+        synchronized(slots) { touched.forEach { id -> slots[id]?.replacing = false } }
     }
 
     /** 全部换进程：公共参数改了必须走这条，reload 改不了。 */
@@ -245,7 +336,7 @@ class TunnelService : Service() {
                 // 日志页会被这些行淹掉，真正有用的登录/代理信息反而看不见。
                 // 只对 logcat 保留，界面上过滤。
                 val plain = plainFrpcLine(line)
-                Log.i(TAG_PROC, plain)
+                Log.i(TAG_PROC, com.frpdock.core.Redact.redact(plain))
                 if (!isNoiseLine(plain, pid)) RuntimeState.log(plain, error = isErrorLine(plain))
                 // frpc 把登录结果只打在 stdout 里（admin API 的 /api/status 在未登录时是空表，
                 // 看不出"连不上服务器"和"还没开始建代理"的区别）。这里顺手解析出来，
@@ -349,11 +440,50 @@ class TunnelService : Service() {
     // ---- 本地 TLS 终结器（设计稿 §9 方案 B 的 TCP 变体）----
 
     private val terminators = java.util.concurrent.ConcurrentHashMap<String, TlsTerminator>()
+    /** 每个终结器当前运行的配置指纹，与 [terminators] 同生命周期。 */
+    private val runningKeys = java.util.concurrent.ConcurrentHashMap<String, TermKey>()
+
+    /**
+     * 终结器的配置指纹。只按 id 判断"已在跑"是错的：用户改了 localPort / tlsPort / certId
+     * 之后，frpc 会把流量转到新端口，而旧终结器还死抱着旧端口和旧证书 —— 表现为"改了配置
+     * 没生效"或"证书换了还是旧证书"。所以按「配置指纹」比对，变了就换一个。
+     */
+    private data class TermKey(
+        val port: Int,
+        val upstreamIp: String,
+        val upstreamPort: Int,
+        val certId: String,
+    )
+
+    private fun termKeyOf(t: com.frpdock.core.model.TunnelSpec) = TermKey(
+        port = t.tlsPort ?: 0,
+        upstreamIp = t.localIp,
+        upstreamPort = t.localPort,
+        certId = t.certId.orEmpty(),
+    )
 
     /**
      * 给「TCP/UDP 隧道 + 勾了 TLS 终结」的条目各起一个终结器（**所有服务器都算**）：
      * 公网 -> frps -> frpc -> 127.0.0.1:tlsPort（本进程，TLS）-> 明文 h1 -> localIp:localPort。
      */
+    /**
+     * 与 startMissing 解耦的终结器对账入口。
+     *
+     * 为什么需要：`startMissing` 在「所有服务器都已在运行」时会提前 return
+     * （见它的 allSettled 分支），而它内部的 startTerminators() 在 return 之后才被调用。
+     * 于是用户改了一条 TLS 终结隧道的本地端口或证书（frpc 不需要换进程，走的就是
+     * 这条「已就绪」路径）时，proxies.d 片段已经指向新端口，旧的终止器仍在老端口上
+     * 转发给老上游 —— 公网访问就是 502/连接被拒，而且看不出任何报错。
+     *
+     * 这里先 refresh 再对账（服务由 BOOT_COMPLETED 拉起时内存里的数据可能是空的），
+     * startTerminators() 自身按 TermKey 指纹幂等，重复调用安全。
+     */
+    private suspend fun reconcileTerminators() {
+        runCatching { TunnelRepository.refresh() }
+        runCatching { startTerminators() }
+            .onFailure { Log.w(TAG, "终结器对账失败：${it.message}") }
+    }
+
     private fun startTerminators() {
         // 并发保护：onStartCommand 可能被连续叫两次（app 启动 + 系统重投递的
         // BOOT_COMPLETED），两条 startMissing 会同时进来抢同一个端口 ——
@@ -365,20 +495,30 @@ class TunnelService : Service() {
                 it.type != ProxyType.HTTPS && it.certId != null &&
                 it.tlsPort != null && it.localPort > 0
         }
+        val wantedKeys = HashMap<String, TermKey>()
         for (t in wanted) {
-            val port = t.tlsPort ?: continue
-            if (terminators.containsKey(t.id)) continue
+            val key = termKeyOf(t)
+            wantedKeys[t.id] = key
+            val existing = terminators[t.id]
+            if (existing != null) {
+                if (runningKeys[t.id] == key) continue
+                // 配置变了：先把旧的收掉（它可能占着旧端口，换新端口前必须释放）。
+                terminators.remove(t.id)?.let { runCatching { it.close() } }
+                runningKeys.remove(t.id)
+                RuntimeState.log("隧道「${t.name}」的 TLS 终结配置已变，重建终结器")
+            }
             val term = TlsTerminator(
                 tag = TAG,
-                listenPort = port,
-                upstreamIp = t.localIp,
-                upstreamPort = t.localPort,
-                certId = t.certId!!,
+                listenPort = key.port,
+                upstreamIp = key.upstreamIp,
+                upstreamPort = key.upstreamPort,
+                certId = key.certId,
                 onLog = { line -> RuntimeState.log(line) },
             )
             if (term.start()) {
                 terminators[t.id] = term
-                RuntimeState.log("TLS 终结器就绪：127.0.0.1:$port → ${t.localIp}:${t.localPort}")
+                runningKeys[t.id] = key
+                RuntimeState.log("TLS 终结器就绪：127.0.0.1:${key.port} → ${key.upstreamIp}:${key.upstreamPort}")
             } else {
                 RuntimeState.log("隧道「${t.name}」的 TLS 终结器没起来：${term.lastError}", error = true)
             }
@@ -386,10 +526,10 @@ class TunnelService : Service() {
         // 已经不需要的（停用 / 删除）关掉。
         // ConcurrentHashMap 的迭代器是弱一致的，不会抛 ConcurrentModificationException，
         // 这正是它取代 HashMap 的原因：onDestroy 在别的线程同时 clear() 时旧代码会崩。
-        val alive = wanted.map { it.id }.toSet()
         for (id in terminators.keys.toList()) {
-            if (id !in alive) {
+            if (id !in wantedKeys) {
                 terminators.remove(id)?.let { runCatching { it.close() } }
+                runningKeys.remove(id)
             }
         }
         }
@@ -429,6 +569,7 @@ class TunnelService : Service() {
     private fun stopTerminators() {
         for (id in terminators.keys.toList()) {
             terminators.remove(id)?.let { runCatching { it.close() } }
+            runningKeys.remove(id)
         }
     }
 
@@ -454,6 +595,7 @@ class TunnelService : Service() {
                 Log.w(TAG, "poll 轮次出错: ${t.javaClass.simpleName}: ${t.message}")
             }
             runCatching { syncWakeLock() }
+            refreshNotification()
             delay(AppSettings.current.pollIntervalMs.toLong())
         }
     }
@@ -501,7 +643,10 @@ class TunnelService : Service() {
                         if (enabled == 0) {
                             RuntimeState.setError(p.id, "这台服务器下没有启用的隧道")
                         } else if (list.isEmpty()) {
-                            RuntimeState.setError(p.id, cfgError?.let { "连不上服务器：" + it } ?: "正在连接服务器…")
+                            // cfgError 多数时候已经是完整句子（登录失败那几条在 onLoginFailure 里
+                            // 就加过「连不上服务器：」前缀），这里无条件再加一次会叠成
+                            // 「连不上服务器：连不上服务器：dial tcp …」——用户截屏里就是这么出现的。
+                            RuntimeState.setError(p.id, cfgError?.let { if (it.startsWith("连不上服务器") || it.startsWith("登录被拒") || it.startsWith("连接被封锁")) it else "连不上服务器：" + it } ?: "正在连接服务器…")
                         } else if (list.any { it.ok }) {
                             RuntimeState.setError(p.id, null)
                         } else {
@@ -519,7 +664,15 @@ class TunnelService : Service() {
     @Volatile
     private var wakeLock: android.os.PowerManager.WakeLock? = null
 
-    /** 锁屏保活的"重手段"：持有 PARTIAL_WAKE_LOCK，代价是耗电明显上升。 */
+    /**
+     * 锁屏保活的"重手段"：持有 PARTIAL_WAKE_LOCK，代价是耗电明显上升。
+     *
+     * 这里刻意不给 acquire() 传超时，也刻意不在 acquire 之后一定 release：
+     * 语义是"只要有 frpc 活着就持锁"，结束点由 [syncWakeLock] 下一次调用
+     * （或 onDestroy）负责。传超时反而危险——到期后锁会静默失效，用户以为
+     * 保活还在生效；隧道跑一夜第二天被系统冻住，比一直耗电更难排查。
+     */
+    @android.annotation.SuppressLint("WakelockTimeout", "Wakelock")
     private fun syncWakeLock() {
         val want = AppSettings.current.holdWakeLock && anyAlive()
         val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
@@ -556,6 +709,13 @@ class TunnelService : Service() {
     }
 
     override fun onDestroy() {
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager)
+                    ?.unregisterNetworkCallback(cb)
+            }
+            networkCallback = null
+        }
         runCatching { wakeLock?.release(); wakeLock = null }
         userStopped = true
         // 主线程上只"摘引用 + 发信号"，绝不做 waitFor：
@@ -592,7 +752,6 @@ class TunnelService : Service() {
     // ---- 通知 ----
 
     private fun createChannel() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val mgr = getSystemService(NotificationManager::class.java) ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
@@ -611,19 +770,50 @@ class TunnelService : Service() {
             Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Notification.Builder(this, CHANNEL_ID)
-        } else {
-            @Suppress("DEPRECATION")
-            Notification.Builder(this)
-        }
+        val builder = Notification.Builder(this, CHANNEL_ID)
         return builder
             .setContentTitle(getString(R.string.notif_title_running))
+            .setContentText(summaryLine())
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
+    }
+
+    /** 通知里那句话：几台服务器、几条隧道在线。 */
+    private fun summaryLine(): String = NotifSummary.line(
+        NotifSummary.counts(
+            profiles = TunnelRepository.state.value.profiles,
+            tunnels = TunnelRepository.state.value.tunnels,
+            phaseOf = { RuntimeState.runtimeOf(it).phase },
+            proxiesOf = { RuntimeState.runtimeOf(it).proxies },
+        )
+    )
+
+    /**
+     * 摘要变了才推一次通知。
+     *
+     * 轮询每 2 秒一轮，无条件 notify 会让通知栏一直重绘（部分 ROM 还会响）。所以先把上次的
+     * 文案记住，只在真的变了的时候更新——用户看到的仍然是"实时"的，只是不抖。
+     */
+    private var lastSummary: String? = null
+
+    private fun refreshNotification() {
+        if (!AppSettings.current.foregroundService) return
+        val text = summaryLine()
+        if (text == lastSummary) return
+        lastSummary = text
+        runCatching {
+            val mgr = getSystemService(NotificationManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            mgr.notify(NOTIFICATION_ID, buildNotification())
+        }.onFailure { Log.w(TAG, "更新通知失败: ${it.message}") }
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -768,6 +958,7 @@ class TunnelService : Service() {
         private const val NOTIFICATION_ID = 1001
         private const val EXTRA_REASON = "reason"
         private const val EXTRA_RESTART = "restart"
+        private const val EXTRA_RESTART_PROFILES = "restart_profiles"
         private const val POLL_INTERVAL = 2000L
         private const val MAX_RESTARTS = 6
 
@@ -781,25 +972,50 @@ class TunnelService : Service() {
             val intent = Intent(context, TunnelService::class.java)
                 .putExtra(EXTRA_REASON, reason)
                 .putExtra(EXTRA_RESTART, true)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
+        }
+
+        /**
+         * 只换这几台服务器的进程（它们的公共参数变了）。
+         *
+         * 与 [restart] 的区别就是爆炸半径：改 A 的 token 不应该让 B 上的隧道也断一次。
+         * 别的服务器即使此刻正处重连退避，也不会因为这条 intent 被打扰。
+         */
+        fun restartProfiles(context: Context, profileIds: Collection<String>, reason: String) {
+            if (profileIds.isEmpty()) return
+            val intent = Intent(context, TunnelService::class.java)
+                .putExtra(EXTRA_REASON, reason)
+                .putExtra(EXTRA_RESTART_PROFILES, profileIds.toTypedArray())
+            context.startForegroundService(intent)
         }
 
         fun start(context: Context, reason: String) {
             val intent = Intent(context, TunnelService::class.java)
                 .putExtra(EXTRA_REASON, reason)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
             context.stopService(Intent(context, TunnelService::class.java))
+        }
+
+        /**
+         * 让正在跑的服务把 TLS 终结器与最新配置对齐（按端口/上游/证书指纹幂等）。
+         *
+         * 为什么不能只靠 reload：frpc 的 reload 只重读 proxies.d 里的代理片段，
+         * TlsTerminator 是跑在 App 进程里的，换本地端口或换证书时必须重建；
+         * 而「所有服务器都已就绪」时 startMissing 会提前 return，压根不会执行它内部的
+         * startTerminators()。走 startService 投一条普通 intent 即可触达
+         * onStartCommand 里新加的 reconcileTerminators()。
+         */
+        fun reconcileTerminators(context: Context) {
+            runCatching {
+                val intent = Intent(context, TunnelService::class.java)
+                // 用 startForegroundService：Android 8+ 后台 startService 会抛
+                // BackgroundServiceStartNotAllowedException。onStartCommand 一进来就
+                // 调 startForegroundCompat，满足 5 秒内进前台的要求。
+                context.startForegroundService(intent)
+            }
         }
     }
 }

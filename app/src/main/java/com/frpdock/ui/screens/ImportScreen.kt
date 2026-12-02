@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.frpdock.core.RuntimeState
+import com.frpdock.core.readAtMost
 import com.frpdock.data.TunnelRepository
 import com.frpdock.import.ConfigFormat
 import com.frpdock.import.ConfigImporter
@@ -382,7 +383,7 @@ private fun PreviewBlock(
 private fun readConfigText(context: Context, uri: Uri): String {
     // 限长读取：readBytes() 会把任意大小的文件整个读进内存（选到 100MB 就 OOM）
     val bytes = context.contentResolver.openInputStream(uri)?.use { ins ->
-        val buf = ins.readNBytes(MAX_CONFIG_BYTES + 1)
+        val buf = ins.readAtMost(MAX_CONFIG_BYTES)
         if (buf.size > MAX_CONFIG_BYTES) {
             throw IllegalStateException("配置文件超过 " + (MAX_CONFIG_BYTES / 1024) + " KiB，已拒绝")
         }

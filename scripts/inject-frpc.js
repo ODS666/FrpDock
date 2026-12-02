@@ -150,6 +150,23 @@ if (!apkPath || !gzPath) {
 }
 
 const elf = zlib.gunzipSync(fs.readFileSync(gzPath));
+// 准入校验：注入前确认这就是 meta 里登记的那个 frpc。注入环节是最后一道关，
+// 这里不校验的话，一个被替换过的 frpc.bin.gz 会一路签进可安装的 APK。
+{
+  const metaPath = require("path").join(__dirname, "frpc-meta.json");
+  if (fs.existsSync(metaPath)) {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const sha = require("crypto").createHash("sha256").update(elf).digest("hex");
+    if (meta.frpcSha256 && sha !== meta.frpcSha256) {
+      console.error(
+        "ERR frpc sha256 不符：期望 " + meta.frpcSha256 + "，实得 " + sha +
+        "（frpc.bin.gz 可能被替换，拒绝注入）"
+      );
+      process.exit(1);
+    }
+    console.log("    frpc sha256 OK (" + sha.slice(0, 16) + "…)");
+  }
+}
 const apk = fs.readFileSync(apkPath);
 const { entries } = readZip(apk);
 

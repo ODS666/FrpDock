@@ -81,7 +81,9 @@ object RuntimeState {
 
     fun log(text: String, error: Boolean = false) {
         val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
-        val body = text.trimEnd()
+        // 脱敏必须在**入口**做：日志还会进 logcat，而 logcat 会被 bugreport/截屏带走，
+        // 事后擦不掉。只打码值、保留键，排障时仍能看出是哪一项出了问题。
+        val body = Redact.redact(text).trimEnd()
         // 同时打到 logcat：真机排查时 adb logcat 比翻 App 内日志快得多。
         if (error) Log.w("FrpDock/app", body) else Log.i("FrpDock/app", body)
         _logs.update { (it + LogLine(time, body, error)).takeLast(MAX_LOG) }

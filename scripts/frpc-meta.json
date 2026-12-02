@@ -1,0 +1,15 @@
+{
+  "_comment": "frpc 准入信息：版本、官方发行包、以及包内 frpc 的 sha256。pack-frpc.js 与 inject-frpc.js 都按这里的值校验，任何一环不符即中止（防半截下载与中间人）。",
+  "version": "0.72.0",
+  "archive": "frp_0.72.0_linux_arm64.tar.gz",
+  "url": "https://github.com/fatedier/frp/releases/download/v0.72.0/frp_0.72.0_linux_arm64.tar.gz",
+  "archiveSha256": "02180b857480302fd934e9ddbd50fe2f73229f99062f88756abc6de9df5e95cf",
+  "frpcSha256": "b92f35651f25c45a414542d72150474688b6320af03192febcb418e0b4cf2644",
+  "frpcSize": 15532194,
+  "abi": "arm64-v8a",
+  "notes": [
+    "0.72.0 修复了 yamux 在部分内核下的 100% CPU 问题，且 admin API 返回 map 形状。",
+    "frpc 是静态链接的 aarch64 ELF，readelf -d 应无 NEEDED 条目。",
+    "不使用 UPX 加壳：加壳会触发更多 AV 误报，且会破坏静态链接属性。"
+  ]
+}

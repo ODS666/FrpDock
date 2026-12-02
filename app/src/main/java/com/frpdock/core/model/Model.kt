@@ -50,11 +50,33 @@ data class ServerProfile(
      * 值在 upsertProfile 时生成，空串视为「还没生成」，由仓库层补齐。
      */
     val adminPassword: String = "",
+    /**
+     * frpc admin API 的本地端口（webServer.port），**持久化**。
+     *
+     * 以前是 `7400 + profiles.indexOf(this)` 现算的：用户只要编辑一台服务器，
+     * `upsertProfile` 会把它挪到列表末尾，序号随之变化 → 已运行的 frpc 还听着旧端口，
+     * 而 App 去新端口轮询，界面上就是「隧道正常但状态永远连不上」。
+     * 0 = 尚未分配，由仓库层在 refresh/新增时按「最低空闲」补齐并落盘。
+     */
+    val adminPort: Int = 0,
+    /**
+     * 导入时遇到、但我们不认识的顶层键，**原样保留**。
+     *
+     * 值存的是 TOML 字面量文本（如 `"frp-box.com"`、`["a","b"]`、`{ x = 1 }`），
+     * 不是裸字符串——因为原配置里这些键的类型各不相同，统一转成字符串会在导出时
+     * 把 `health_check_interval_s = 3` 写成 `"3"`，frpc 解码直接失败。
+     *
+     * 为什么必须存：第三方 frps 面板会下发 metadatas / healthCheck / transport.quic 这类
+     * 我们不建模的键。以前的实现「解析出来了、toSpec 就丢了」，用户第一次保存后
+     * 这些配置就永久消失，且界面上看不出任何异常。
+     */
+    val extras: Map<String, String> = emptyMap(),
 )
 
 /**
  * 一条隧道 = frpc 的一个 proxy。
- * name 是 frps 上的唯一标识（frps 按名字去重），跨 profile 也不能重名。
+ * name 在**同一台 frps 上**唯一（frps 按名字去重）；不同服务器之间同名是允许的，
+ * 所以唯一性键是 (profileId, name) 而不是单纯的 name。
  */
 @Serializable
 data class TunnelSpec(
@@ -93,6 +115,8 @@ data class TunnelSpec(
     val useCompression: Boolean? = null,
     /** App 侧停用开关：渲染时跳过该片段，等同于从 frpc 视角删掉。 */
     val enabled: Boolean = true,
+    /** 同 [ServerProfile.extras]：导入时不认识的代理级键，按 TOML 字面量原样保留并回写。 */
+    val extras: Map<String, String> = emptyMap(),
 ) {
     val displayHost: String
         get() = customDomains.firstOrNull() ?: subdomain?.let { "$it.<server>" } ?: ""
@@ -101,7 +125,12 @@ data class TunnelSpec(
 /** tunnels.json 的根，带 version 便于以后迁移。 */
 @Serializable
 data class AppData(
-    val version: Int = 1,
+    /**
+     * 数据格式版本。
+     * 1 → 2：TunnelSpec / ServerProfile 增加 extras（导入未知键保留）。
+     * 升级是纯增量（新字段有默认值），所以旧文件能直接读；反向不成立，见 AppStore 的写入守卫。
+     */
+    val version: Int = 2,
     val profiles: List<ServerProfile> = emptyList(),
     val tunnels: List<TunnelSpec> = emptyList(),
     /**

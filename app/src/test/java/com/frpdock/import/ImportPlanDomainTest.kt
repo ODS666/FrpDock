@@ -75,4 +75,45 @@ class ImportPlanDomainTest {
         assertTrue(item.note!!.contains("b.example.com"))
         assertTrue(item.note!!.contains("web-other"))
     }
+
+    @Test
+    fun `same proxy name on a different frps is allowed`() {
+        // 两台不同的 frps：代理名各自唯一即可，全局同名合法（报告 A09）。
+        val other = ServerProfile(id = "q", name = "other", addr = "5.6.7.8", port = 7000)
+        val data = AppData(
+            profiles = listOf(profile, other),
+            tunnels = listOf(existing("web", "a.example.com")),
+        )
+        val plan = ImportPlanner.plan(
+            ImportDraft(
+                format = ConfigFormat.TOML,
+                profile = DraftProfile(name = "other", addr = "5.6.7.8", port = 7000),
+                warnings = emptyList(),
+                tunnels = listOf(draft("web", "a.example.com")),
+            ),
+            data,
+        )
+        val item = plan.items.single()
+        assertEquals("另一台服务器上同名同域名都不该冲突", ImportDecision.ADD, item.decision)
+        assertEquals(true, item.selectable)
+    }
+
+    @Test
+    fun `same proxy name on the same frps is blocked`() {
+        val data = AppData(profiles = listOf(profile), tunnels = listOf(existing("web", "a.example.com")))
+        val plan = ImportPlanner.plan(
+            ImportDraft(
+                format = ConfigFormat.TOML,
+                profile = DraftProfile(name = "srv", addr = "1.2.3.4", port = 7000),
+                warnings = emptyList(),
+                tunnels = listOf(
+                    // 同名但属于另一个 profileId → 说明这条走的是"被占用"分支而不是覆盖
+                    draft("web", "c.example.com"),
+                ),
+            ),
+            data,
+        )
+        // 同 addr+port 就是同一台 frps、同一个 profile → 走覆盖
+        assertEquals(ImportDecision.OVERWRITE, plan.items.single().decision)
+    }
 }

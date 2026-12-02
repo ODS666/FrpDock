@@ -38,7 +38,12 @@ import kotlinx.coroutines.launch
  * 也不存在"先选一台服务器再建隧道"这种前置动作：隧道的归属由导入或新建时决定。
  */
 @Composable
-fun ServerEditDialog(profile: ServerProfile, onDismiss: () -> Unit) {
+fun ServerEditDialog(
+    profile: ServerProfile,
+    canDelete: Boolean,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val p = LocalPalette.current
     val scope = rememberCoroutineScope()
 
@@ -50,6 +55,7 @@ fun ServerEditDialog(profile: ServerProfile, onDismiss: () -> Unit) {
     var token by remember { mutableStateOf(profile.token) }
     var tls by remember { mutableStateOf(profile.useTls) }
     var mux by remember { mutableStateOf(profile.tcpMux) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -158,11 +164,43 @@ fun ServerEditDialog(profile: ServerProfile, onDismiss: () -> Unit) {
             }) { Text("保存") }
         },
         dismissButton = {
-            Row {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // 删除入口必须在这里：空服务器的唯一出路。
+                // 没有它，删掉某台服务器最后一条隧道之后，这台服务器就再也删不掉了。
+                if (canDelete) {
+                    TextButton(onClick = { confirmDelete = true }) {
+                        Text("删除服务器", color = p.error)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
                 TextButton(onClick = onDismiss) { Text("取消") }
             }
         },
     )
+
+    // 二次确认：删服务器会连带删掉它下面所有隧道，不能一步到位。
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("删除这台服务器？") },
+            text = {
+                Text(
+                    "它下面的隧道会一起删掉，磁盘上的 frpc 配置也会清空。这个操作不能撤销。",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDelete()
+                    onDismiss()
+                }) { Text("删除", color = p.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable

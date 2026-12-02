@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Article
+import androidx.compose.material.icons.automirrored.filled.Article
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
@@ -26,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -40,12 +41,14 @@ import com.frpdock.ui.screens.SettingsScreen
 import com.frpdock.ui.screens.TunnelEditScreen
 import com.frpdock.ui.screens.TunnelsScreen
 import com.frpdock.ui.theme.LocalPalette
+import kotlinx.coroutines.launch
 import com.frpdock.ui.theme.Motion
 
 /** 顶层导航。故意不用 Navigation 库：三个 tab + 一个编辑页，状态机比图依赖便宜得多。 */
 private enum class Tab(val label: String, val icon: ImageVector) {
     Tunnels("隧道", Icons.Filled.SwapVert),
-    Logs("日志", Icons.Filled.Article),
+    // AutoMirrored：RTL 语言下图标要跟着镜像，否则箭头方向是反的。
+    Logs("日志", Icons.AutoMirrored.Filled.Article),
     Certs("证书", Icons.Filled.Lock),
     Settings("设置", Icons.Filled.Settings),
 }
@@ -62,6 +65,10 @@ fun AppRoot() {
     var importSeed by rememberSaveable { mutableStateOf("") }
     var notice by rememberSaveable { mutableStateOf<String?>(null) }
     var editingServer by rememberSaveable { mutableStateOf<String?>(null) }
+    // 顶部就订阅一份：编辑页要根据 profiles 找目标、删除按钮要看服务器数量。
+    // 直接在组合里读 state.value 不会随更新重绘，lint 会报 StateFlowValueCalledInComposition。
+    val data by TunnelRepository.state.collectAsState()
+    val scope = rememberCoroutineScope()
     LaunchedEffect(shared) {
         val t = shared ?: return@LaunchedEffect
         PendingImport.take()
@@ -126,6 +133,7 @@ fun AppRoot() {
                                 onImport = { importing = true; importSeed = "" },
                                 notice = notice,
                                 onDismissNotice = { notice = null },
+                                onNotice = { notice = it },
                             )
                             Tab.Logs -> LogsScreen()
                             Tab.Certs -> CertScreen()
@@ -139,9 +147,19 @@ fun AppRoot() {
     // 服务器参数编辑：入口只在隧道列表的分组标题上
     val srvId = editingServer
     if (srvId != null) {
-        val prof = TunnelRepository.state.value.profiles.firstOrNull { it.id == srvId }
+        val prof = data.profiles.firstOrNull { it.id == srvId }
         if (prof != null) {
-            ServerEditDialog(profile = prof, onDismiss = { editingServer = null })
+            ServerEditDialog(
+                profile = prof,
+                canDelete = data.profiles.size > 1,
+                onDelete = {
+                    scope.launch {
+                        TunnelRepository.deleteProfile(prof.id)
+                        TunnelRepository.reloadRunning()
+                    }
+                },
+                onDismiss = { editingServer = null },
+            )
         }
     }
 }
