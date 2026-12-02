@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    只给回环地址开明文 HTTP。
+
+    为什么要这个文件：targetSdk ≥ 28 起系统默认禁止明文流量，
+    frpc 的 admin API 是 http://127.0.0.1:7400（它不提供 TLS），
+    不开这个口子的话 HttpURLConnection 会抛 CleartextNotPermitted，
+    表现成「admin 不可达 → UI 一直显示重连中」。
+
+    范围刻意收到最小：base-config 仍禁止明文，只有 127.0.0.1 / localhost
+    例外。绝不加 android:usesCleartextTraffic="true"（那会全局放开）。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">::1</domain>
+    </domain-config>
+</network-security-config>

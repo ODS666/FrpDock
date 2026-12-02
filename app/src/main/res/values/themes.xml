@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      不依赖 AppCompat / Material Components 的 XML 主题：
+      UI 全部由 Compose 绘制，XML 主题只负责窗口背景与无 ActionBar。
+    -->
+    <style name="Theme.FrpDock" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+    </style>
+</resources>

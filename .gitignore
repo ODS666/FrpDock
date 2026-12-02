@@ -1,0 +1,31 @@
+# Gradle / 构建产物
+.gradle/
+.gradle-home/
+build/
+app/build/
+local.properties
+captures/
+.cxx/
+
+# 本机把 ANDROID_USER_HOME 收敛到工程内，里面有 debug 签名密钥
+.android/
+.bootstrap/
+
+# frpc 二进制不入库：体积大且可复现（scripts/fetch-frpc.sh / pack-frpc.js）
+app/src/main/jniLibs/**/libfrpc.so
+app/src/main/jniLibs/**/libfrpc.so.sha256
+
+# 密钥与证书
+*.jks
+*.keystore
+*.p12
+*.pfx
+!app/src/test/resources/**/*.p12
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+# 本机调试用的截图与一次性脚本，不入库（docs/images/ 里有压缩好的展示图）
+preview/
+.bootstrap/

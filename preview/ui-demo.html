@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FrpDock · UI 视觉稿</title>
+<style>
+/* ── 设计令牌：全部取自 docs/design/05-ui-ux.md §9.1 ───────────────── */
+:root{
+  --bg:#FAFAFA; --surface:#FFFFFF; --surfaceVar:#F1F2F4; --line:#E3E5E8;
+  --onSurface:#1A1D21; --onSurfaceVar:#3C4249; --faint:#5F6672;
+  --primary:#20658F; --online:#146C43; --warn:#8A5A00; --error:#B3261E;
+  --page:#ECEEF1; --frame:#D7DBE0; --shadow:0 18px 50px rgba(20,26,34,.18);
+}
+[data-theme="dark"]{
+  --bg:#12151A; --surface:#1B1F26; --surfaceVar:#232830; --line:#2B313A;
+  --onSurface:#E6E8EB; --onSurfaceVar:#A8AEB8; --faint:#A8AEB8;
+  --primary:#7FB2D9; --online:#4ADE80; --warn:#F5B942; --error:#FF6B6B;
+  --page:#0B0D10; --frame:#232830; --shadow:0 18px 50px rgba(0,0,0,.55);
+}
+*{box-sizing:border-box;-webkit-font-smoothing:antialiased}
+html,body{margin:0}
+body{
+  background:var(--page); color:var(--onSurface);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  transition:background .25s;
+}
+.mono{font-family:ui-monospace,SFMono-Regular,"JetBrains Mono",Consolas,monospace;
+      font-variant-numeric:tabular-nums}
+
+/* ── 页面外壳 ─────────────────────────────────────────────────────── */
+.pagebar{
+  position:sticky; top:0; z-index:20; display:flex; align-items:center; gap:16px;
+  padding:14px 24px; background:color-mix(in srgb,var(--page) 88%,transparent);
+  backdrop-filter:blur(12px); border-bottom:1px solid var(--line);
+}
+.pagebar h1{font-size:15px; font-weight:600; margin:0; letter-spacing:.2px}
+.pagebar .sub{font-size:12px; color:var(--faint)}
+.pagebar .spacer{flex:1}
+.toggle{
+  display:flex; border:1px solid var(--line); border-radius:999px; overflow:hidden;
+  background:var(--surface); font-size:12px;
+}
+.toggle button{
+  border:0; background:transparent; color:var(--onSurfaceVar); padding:7px 14px;
+  cursor:pointer; font:inherit;
+}
+.toggle button[aria-pressed="true"]{background:var(--primary); color:#fff}
+
+.gallery{
+  display:flex; gap:40px; align-items:flex-start; padding:36px 32px 64px;
+  overflow-x:auto; min-height:calc(100vh - 56px);
+}
+figure{margin:0; flex:0 0 auto}
+figcaption{
+  margin-top:16px; font-size:12px; line-height:1.65; color:var(--faint);
+  width:390px; max-width:390px;
+}
+figcaption b{color:var(--onSurfaceVar); font-weight:600}
+
+/* ── 手机外框 ─────────────────────────────────────────────────────── */
+.phone{
+  width:390px; height:844px; border-radius:36px; background:var(--bg);
+  box-shadow:var(--shadow); border:1px solid var(--line);
+  display:flex; flex-direction:column; overflow:hidden; position:relative;
+}
+.statusbar{
+  height:30px; flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+  padding:0 22px; font-size:12px; font-weight:600; color:var(--onSurface);
+}
+.statusbar .icons{display:flex; gap:5px; align-items:center; opacity:.9}
+.appbar{
+  height:56px; flex:0 0 auto; display:flex; align-items:center; gap:8px; padding:0 16px;
+}
+.appbar .title{font-size:20px; font-weight:500; letter-spacing:.1px}
+.appbar .spacer{flex:1}
+.ibtn{
+  width:48px; height:48px; display:flex; align-items:center; justify-content:center;
+  border-radius:14px; color:var(--onSurfaceVar); flex:0 0 auto;
+}
+.ibtn:active{background:var(--surfaceVar)}
+.body{flex:1; overflow:hidden; display:flex; flex-direction:column}
+.scroll{flex:1; overflow:hidden; padding-bottom:8px}
+
+/* ── 状态点：形状 + 颜色双编码 ─────────────────────────────────────── */
+.st{width:10px;height:10px;flex:0 0 auto;display:inline-block;vertical-align:-1px}
+.st-online{background:var(--online); border-radius:50%}
+.st-starting,.st-reconnecting{
+  border:2px solid var(--warn); border-radius:50%; background:transparent;
+  width:11px;height:11px;
+}
+.st-starting{border-right-color:transparent; animation:spin .9s linear infinite}
+.st-reconnecting{border-top-color:transparent; animation:spin 1.6s linear infinite}
+.st-failed{background:var(--error); border-radius:2px; width:9px;height:9px}
+.st-disabled{border:1.5px solid var(--faint); border-radius:50%; background:transparent;
+  width:11px;height:11px}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.st-starting,.st-reconnecting{animation:none}}
+
+/* ── 段落 / sticky profile 头 ─────────────────────────────────────── */
+.profilehead{
+  padding:2px 16px 10px; font-size:12px; color:var(--faint);
+  border-bottom:1px solid var(--line); margin-bottom:8px;
+  display:flex; align-items:center; gap:6px;
+}
+.sectionlabel{
+  padding:18px 16px 6px; font-size:12px; letter-spacing:.3px; color:var(--faint);
+}
+
+/* ── 隧道卡片 88dp ───────────────────────────────────────────────── */
+.card{
+  background:var(--surface); border:1px solid var(--line); border-radius:10px;
+  margin:0 16px 8px; padding:14px 12px 14px 16px;
+  display:flex; align-items:center; gap:12px; min-height:88px;
+}
+.card .col{flex:1; min-width:0; display:flex; flex-direction:column; gap:5px}
+.card .name{font-size:16px; line-height:22px; font-weight:500; display:flex; align-items:center; gap:8px}
+.card .route{font-size:13px; line-height:18px; color:var(--onSurfaceVar)}
+.card .route .arrow{color:var(--faint); margin:0 2px}
+.card .right{display:flex; flex-direction:column; align-items:flex-end; gap:8px}
+.phase{display:flex; align-items:center; gap:6px; font-size:12px; color:var(--onSurfaceVar); white-space:nowrap}
+.phase.online{color:var(--online)}
+.phase.warn{color:var(--warn)}
+.phase.off{color:var(--faint)}
+.phase.bad{color:var(--error)}
+.traffic{font-size:12px; color:var(--faint)}
+
+/* 开关：视觉 40×24 */
+.sw{width:40px;height:24px;border-radius:999px;background:var(--line);position:relative;flex:0 0 auto}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;
+  background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.25);transition:.18s}
+.sw[data-on="1"]{background:var(--primary)}
+.sw[data-on="1"]::after{left:19px}
+
+/* 底栏 80dp */
+.bottomnav{
+  height:80px; flex:0 0 auto; display:flex; align-items:flex-start; padding-top:10px;
+  border-top:1px solid var(--line); background:var(--surface);
+}
+.bottomnav .item{
+  flex:1; display:flex; flex-direction:column; align-items:center; gap:3px;
+  font-size:11px; color:var(--faint);
+}
+.bottomnav .item[data-active]{color:var(--primary)}
+.bottomnav .item svg{width:22px;height:22px;stroke-width:1.9}
+
+/* ── 详情页 ─────────────────────────────────────────────────────── */
+.statusband{
+  margin:0 16px 4px; padding:14px 16px; border-radius:10px; background:var(--surface);
+  border:1px solid var(--line); display:flex; align-items:center; gap:10px; min-height:56px;
+  font-size:14px;
+}
+.kv{display:flex; flex-direction:column; gap:0}
+.kvrow{display:flex; align-items:baseline; gap:12px; padding:11px 16px; min-height:44px}
+.kvrow .k{width:96px; flex:0 0 auto; font-size:13px; color:var(--faint)}
+.kvrow .v{flex:1; font-size:13px; color:var(--onSurface); word-break:break-all}
+.kvrow .v.mono{font-size:13px}
+.kvrow .chev{color:var(--faint); margin-left:auto; font-size:12px}
+.hair{height:1px;background:var(--line);margin:0 16px}
+.actionbar{
+  height:64px; flex:0 0 auto; display:flex; gap:10px; padding:10px 16px 12px;
+  border-top:1px solid var(--line); background:var(--surface);
+}
+.btn{
+  flex:1; height:44px; border-radius:10px; border:1px solid var(--line);
+  background:var(--surface); color:var(--onSurface); font-size:14px; font-weight:500;
+  display:flex; align-items:center; justify-content:center; gap:6px; font-family:inherit;
+}
+.btn.primary{background:var(--primary); border-color:var(--primary); color:#fff}
+.btn.danger{color:var(--error); border-color:color-mix(in srgb,var(--error) 40%,var(--line))}
+.btn[disabled]{opacity:.45}
+
+/* ── 导入向导 ───────────────────────────────────────────────────── */
+.stepper{display:flex; gap:6px; padding:6px 16px 14px}
+.stepper span{flex:1; height:4px; border-radius:2px; background:var(--surfaceVar)}
+.stepper span.on{background:var(--primary)}
+.summary{
+  margin:0 16px 10px; padding:12px 14px; border-radius:10px; font-size:13px;
+  background:var(--surfaceVar); color:var(--onSurfaceVar); display:flex; gap:8px; align-items:center;
+}
+.summary b{color:var(--onSurface); font-weight:600}
+.decision{
+  background:var(--surface); border:1px solid var(--line); border-radius:10px;
+  margin:0 16px 8px; padding:14px;
+}
+.decision .top{display:flex; align-items:center; gap:8px; margin-bottom:6px}
+.decision .nm{font-size:15px; font-weight:500}
+.decision .dom{font-size:13px; color:var(--onSurfaceVar); margin-bottom:10px}
+.chips{display:flex; gap:8px; flex-wrap:wrap}
+.chip{
+  height:32px; padding:0 12px; border-radius:4px; border:1px solid var(--line);
+  background:var(--surface); font-size:13px; color:var(--onSurfaceVar);
+  display:inline-flex; align-items:center; gap:5px; font-family:inherit;
+}
+.chip.sel{background:color-mix(in srgb,var(--primary) 12%,var(--surface));
+  border-color:var(--primary); color:var(--primary); font-weight:500}
+.blocknote{
+  display:flex; gap:8px; align-items:flex-start; font-size:13px; line-height:1.5;
+  color:var(--error); margin-top:10px;
+}
+.rowdecided{display:flex; align-items:center; gap:8px; padding:12px 16px;
+  border-bottom:1px solid var(--line); font-size:14px}
+.rowdecided .r{flex:1; min-width:0}
+.rowdecided .r2{font-size:12px; color:var(--faint); margin-top:3px}
+
+/* ── 证书 ───────────────────────────────────────────────────────── */
+.certitem{
+  display:flex; align-items:center; gap:12px; padding:14px 16px; border-bottom:1px solid var(--line);
+}
+.certitem .nm{font-size:14px; font-weight:500}
+.certitem .meta{font-size:12px; color:var(--faint); margin-top:3px}
+.certitem .badge{margin-left:auto; font-size:12px; display:flex; align-items:center; gap:5px}
+.badge.ok{color:var(--online)} .badge.warn{color:var(--warn)} .badge.bad{color:var(--error)}
+.sheet{
+  position:absolute; left:0; right:0; bottom:0; background:var(--surface);
+  border-radius:14px 14px 0 0; border-top:1px solid var(--line);
+  box-shadow:0 -12px 40px rgba(0,0,0,.18); padding:14px 16px 18px;
+}
+.sheet .grab{width:36px;height:4px;border-radius:2px;background:var(--line);margin:0 auto 12px}
+.sheet h3{margin:0 0 4px; font-size:16px; font-weight:500}
+.sheet .tags{font-size:12px; color:var(--faint); margin-bottom:14px}
+.timeline{margin:10px 0 14px}
+.timeline .bar{height:6px;border-radius:3px;background:var(--surfaceVar);position:relative}
+.timeline .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:3px;background:var(--warn);width:86%}
+.timeline .bar b{position:absolute;top:-4px;width:14px;height:14px;border-radius:50%;
+  background:var(--surface);border:3px solid var(--warn);left:86%;transform:translateX(-50%)}
+.timeline .ends{display:flex;justify-content:space-between;font-size:11px;color:var(--faint);margin-top:8px}
+.chain{font-size:12px; color:var(--onSurfaceVar); line-height:1.9; margin-bottom:12px}
+.chain .n{display:flex; align-items:center; gap:8px; padding-left:2px}
+.chain .n .dot{width:7px;height:7px;border-radius:50%;background:var(--primary);flex:0 0 auto}
+.chain .n .dot.hollow{background:transparent;border:1.5px solid var(--faint)}
+.chain .n .lbl{color:var(--faint); margin-left:auto; font-size:11px}
+.sheet .acts{display:flex; gap:8px}
+
+/* ── 诊断 ───────────────────────────────────────────────────────── */
+.diag{padding:4px 16px}
+.diag .item{display:flex; gap:12px; padding:14px 0; border-bottom:1px solid var(--line)}
+.diag .item:last-child{border-bottom:0}
+.diag .ic{width:18px;flex:0 0 auto;font-size:14px;line-height:20px;text-align:center}
+.diag .ic.ok{color:var(--online)} .diag .ic.bad{color:var(--error)} .diag .ic.warn{color:var(--warn)}
+.diag .t{font-size:14px; font-weight:500}
+.diag .d{font-size:12px; color:var(--faint); margin-top:3px; line-height:1.55}
+.diag .d.fix{color:var(--onSurfaceVar); margin-top:6px}
+
+/* 空态 / 顶部细条 */
+.strip{
+  height:26px; flex:0 0 auto; background:color-mix(in srgb,var(--warn) 14%,var(--bg));
+  color:var(--warn); font-size:11px; display:flex; align-items:center; justify-content:center; gap:6px;
+}
+</style>
+</head>
+<body>
+
+<div class="pagebar">
+  <h1>FrpDock · UI 视觉稿</h1>
+  <span class="sub">照 docs/design/05-ui-ux.md 的令牌与线框图实现 · 单向静态稿</span>
+  <span class="spacer"></span>
+  <div class="toggle" role="group" aria-label="配色">
+    <button id="t-light" aria-pressed="true">浅色</button>
+    <button id="t-dark" aria-pressed="false">深色</button>
+  </div>
+</div>
+
+<div class="gallery">
+
+<!-- ══════════════ 1. 隧道列表 ══════════════ -->
+<figure>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">▮▮▮ ⌁ 87%</span></div>
+    <div class="appbar">
+      <span class="title">FrpDock</span>
+      <span class="spacer"></span>
+      <span class="mono" style="font-size:13px;color:var(--online)">3/5 在线</span>
+      <span class="ibtn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></span>
+      <span class="ibtn"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+    </div>
+    <div class="body">
+      <div class="scroll">
+        <div class="profilehead">
+          <span>家里 NAS</span><span style="opacity:.5">·</span>
+          <span class="mono">frps.example.com:7000</span>
+        </div>
+
+        <div class="card">
+          <div class="col">
+            <div class="name">博客</div>
+            <div class="route mono"><span>blog.example.com</span><span class="arrow">→</span><span>127.0.0.1:8080</span></div>
+            <div class="traffic">流量 — · frpc 不提供流量统计</div>
+          </div>
+          <div class="right">
+            <div class="phase online"><i class="st st-online"></i>在线 · 2h13m</div>
+            <div class="sw" data-on="1"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="col">
+            <div class="name">NAS 面板</div>
+            <div class="route mono"><span>:6022</span><span class="arrow">→</span><span>127.0.0.1:9000</span></div>
+            <div class="traffic">流量 — · frpc 不提供流量统计</div>
+          </div>
+          <div class="right">
+            <div class="phase warn"><i class="st st-reconnecting"></i>重连中 8s</div>
+            <div class="sw" data-on="1"></div>
+          </div>
+        </div>
+
+        <div class="card" style="opacity:.72">
+          <div class="col">
+            <div class="name">打印机</div>
+            <div class="route mono"><span>:6023</span><span class="arrow">→</span><span>127.0.0.1:631</span></div>
+            <div class="traffic">流量 — · frpc 不提供流量统计</div>
+          </div>
+          <div class="right">
+            <div class="phase off"><i class="st st-disabled"></i>已停用</div>
+            <div class="sw" data-on="0"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="col">
+            <div class="name">旧博客</div>
+            <div class="route mono"><span>old.example.com</span><span class="arrow">→</span><span>127.0.0.1:8080</span></div>
+            <div class="traffic">流量 — · frpc 不提供流量统计</div>
+          </div>
+          <div class="right">
+            <div class="phase bad"><i class="st st-failed"></i>失败</div>
+            <div class="sw" data-on="0"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="col">
+            <div class="name">新隧道</div>
+            <div class="route mono"><span>:6030</span><span class="arrow">→</span><span>127.0.0.1:7000</span></div>
+            <div class="traffic">流量 — · frpc 不提供流量统计</div>
+          </div>
+          <div class="right">
+            <div class="phase warn"><i class="st st-starting"></i>正在启动</div>
+            <div class="sw" data-on="1"></div>
+          </div>
+        </div>
+      </div>
+      <div class="bottomnav">
+        <div class="item" data-active>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 8h11a3 3 0 0 1 0 6H9a3 3 0 0 0 0 6h11"/></svg>
+          隧道
+        </div>
+        <div class="item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 3l7 3v6c0 4.4-3 7.5-7 9-4-1.5-7-4.6-7-9V6l7-3z"/></svg>
+          证书
+        </div>
+        <div class="item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M5 6h14M5 12h14M5 18h9"/></svg>
+          日志
+        </div>
+        <div class="item">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>
+          设置
+        </div>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>4.1 隧道列表</b><br>卡高 88dp，只留四件事：这是什么、通没通、类型+远端、开关。状态用「形状+中文词+色相」三重编码——实心圆=在线、缺口半环=重连、方块✕=失败、空心环=停用。<br>流量按裁决 C4 一律显示「—」：frpc 没有代理级流量端点，只能连 frps 管理 API 才有精确值。</figcaption>
+</figure>
+
+<!-- ══════════════ 2. 隧道详情 ══════════════ -->
+<figure>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">▮▮▮ ⌁ 87%</span></div>
+    <div class="appbar">
+      <span class="ibtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 5l-7 7 7 7"/></svg></span>
+      <span class="title" style="font-size:18px">博客</span>
+      <span class="spacer"></span>
+      <span class="ibtn"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/></svg></span>
+      <span class="ibtn"><svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg></span>
+    </div>
+    <div class="body">
+      <div class="scroll">
+        <div class="statusband">
+          <i class="st st-online"></i>
+          <span style="color:var(--online);font-weight:500">在线</span>
+          <span class="mono" style="color:var(--faint);font-size:13px">2h13m</span>
+          <span class="mono" style="color:var(--faint);font-size:13px;margin-left:auto">流量 —</span>
+        </div>
+
+        <div class="sectionlabel">连接</div>
+        <div class="kv">
+          <div class="kvrow"><span class="k">本地目标</span><span class="v mono">127.0.0.1:8080</span></div>
+          <div class="kvrow"><span class="k">公网入口</span><span class="v mono">blog.example.com:443</span></div>
+          <div class="kvrow"><span class="k">代理名 / 类型</span><span class="v mono">blog · https</span></div>
+          <div class="kvrow"><span class="k">公网端口</span><span class="v">443 <span style="color:var(--faint)">（方案A由 vhostHTTPSPort 决定）</span></span></div>
+          <div class="kvrow"><span class="k">TLS 终结</span><span class="v">由 frpc 插件终结 <span style="color:var(--faint)">· 证书 c_blog</span></span><span class="chev">›</span></div>
+        </div>
+        <div class="hair"></div>
+
+        <div class="sectionlabel">最近</div>
+        <div class="kv">
+          <div class="kvrow"><span class="k">最近错误</span><span class="v" style="color:var(--faint)">无</span></div>
+          <div class="kvrow"><span class="k">状态变化</span><span class="v mono" style="color:var(--onSurfaceVar)">18:31:04 上线</span></div>
+          <div class="kvrow"><span class="k">最近日志</span><span class="v" style="color:var(--primary)">查看</span><span class="chev">›</span></div>
+        </div>
+        <div class="hair"></div>
+
+        <div class="sectionlabel">高级</div>
+        <div class="kv">
+          <div class="kvrow"><span class="k">原始 TOML</span><span class="v mono" style="color:var(--faint)">proxies.d/blog.toml</span><span class="chev">›</span></div>
+          <div class="kvrow"><span class="k">所属服务端</span><span class="v">家里 NAS <span class="mono" style="color:var(--faint)">frps.example.com:7000</span></span></div>
+        </div>
+      </div>
+      <div class="actionbar">
+        <button class="btn danger">停用</button>
+        <button class="btn">重载</button>
+        <button class="btn primary">编辑</button>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>4.2 隧道详情</b><br>顶部状态带 56dp，键值表用 96dp 定宽标签保证竖排对齐，端口/域名走等宽字体。<br>「重载」是渲染层动作——改片段名再 reload，约 2 秒，不是重启进程；底部操作条 64dp 常驻。</figcaption>
+</figure>
+
+<!-- ══════════════ 3. 导入 · 逐条决策 ══════════════ -->
+<figure>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">▮▮▮ ⌁ 87%</span></div>
+    <div class="appbar">
+      <span class="ibtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 5l-7 7 7 7"/></svg></span>
+      <span class="title" style="font-size:18px">导入 3/4 · 逐条决策</span>
+      <span class="spacer"></span>
+      <span style="font-size:13px;color:var(--primary);padding:0 8px">全部跳过</span>
+    </div>
+    <div class="body">
+      <div class="stepper"><span class="on"></span><span class="on"></span><span class="on"></span><span></span></div>
+
+      <div class="summary">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--error)"><path d="M12 8v5M12 17h.01"/><circle cx="12" cy="12" r="9"/></svg>
+        <span><b>1 条阻塞冲突</b> · 当前可应用 2/3</span>
+      </div>
+
+      <div class="scroll">
+        <div class="decision">
+          <div class="top"><span class="nm">博客</span><span class="mono" style="font-size:12px;color:var(--faint)">https</span></div>
+          <div class="dom mono">blog.example.com → 127.0.0.1:8080</div>
+          <div class="chips">
+            <button class="chip">新增</button>
+            <button class="chip sel">覆盖</button>
+            <button class="chip">改名</button>
+            <button class="chip">跳过</button>
+          </div>
+          <div class="blocknote">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="flex:0 0 auto;margin-top:1px"><path d="M12 8v5M12 17h.01"/><path d="M10.3 3.9 2.6 17.2A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+            <span>域名 blog.example.com 已被「旧博客」占用（同一服务端）。已选覆盖。</span>
+          </div>
+        </div>
+
+        <div class="rowdecided">
+          <div class="r"><div>面板</div><div class="r2 mono">:6022 → 127.0.0.1:9000</div></div>
+          <span class="chip sel" style="height:28px">✓ 新增</span>
+        </div>
+        <div class="rowdecided">
+          <div class="r"><div>nas</div><div class="r2 mono">:6023 → 127.0.0.1:5000 <span style="color:var(--warn)">⚠ 端口无监听</span></div></div>
+          <span class="chip sel" style="height:28px">✓ 新增</span>
+        </div>
+
+        <div class="summary" style="margin-top:14px;background:transparent;color:var(--faint);padding-left:0">
+          已有 2 项待决定 · 撤销窗口 5 分钟
+        </div>
+      </div>
+
+      <div class="actionbar">
+        <button class="btn">上一步</button>
+        <button class="btn primary" disabled>应用（有阻塞）</button>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>4.4 逐条决策</b><br>冲突判定按 <b>serverAddr 全局</b>：frps 保证 proxyName / 域名 / remotePort 在服务器级唯一，跨 profile 撞了也算冲突。<br>「本地端口无监听」只是警告不阻塞——可以先把隧道建好，服务以后再起来。<br>有阻塞时主按钮禁用，不允许「带病应用」。</figcaption>
+</figure>
+
+<!-- ══════════════ 4. 证书库 + Sheet ══════════════ -->
+<figure>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">▮▮▮ ⌁ 87%</span></div>
+    <div class="appbar">
+      <span class="title">证书库</span>
+      <span class="spacer"></span>
+      <span class="mono" style="font-size:13px;color:var(--faint)">3 张</span>
+      <span style="font-size:13px;color:var(--primary);padding:0 8px">＋导入</span>
+    </div>
+    <div class="body">
+      <div class="scroll">
+        <div class="certitem">
+          <div>
+            <div class="nm mono">blog.example.com</div>
+            <div class="meta">RSA 2048 · 1 域名 · 被 1 条隧道引用</div>
+          </div>
+          <div class="badge ok">✓ 有效 · 210d</div>
+        </div>
+        <div class="certitem">
+          <div>
+            <div class="nm mono">*.nas.example.com</div>
+            <div class="meta">EC P-256 · 2 域名 · 被 1 条隧道引用</div>
+          </div>
+          <div class="badge warn">⚠ 14 天后到期</div>
+        </div>
+        <div class="certitem">
+          <div>
+            <div class="nm mono" style="color:var(--faint)">old.example.com</div>
+            <div class="meta">RSA 2048 · 未被引用</div>
+          </div>
+          <div class="badge bad">✕ 已过期 32d</div>
+        </div>
+        <div class="sectionlabel">私钥以 AES-GCM 加密存于 Keystore，明文只在启动 frpc 时短暂落盘（0600），进程退出即删</div>
+      </div>
+
+      <div class="sheet">
+        <div class="grab"></div>
+        <h3 class="mono">*.nas.example.com</h3>
+        <div class="tags">自签 · EC P-256 · 2 域名 · 指纹 3F:9A:…:C1</div>
+
+        <div class="timeline">
+          <div class="bar"><i></i><b></b></div>
+          <div class="ends"><span class="mono">2026-02-01</span><span class="mono" style="color:var(--warn)">2026-12-15（剩 14 天）</span></div>
+        </div>
+
+        <div class="chain">
+          <div class="n"><span class="dot"></span><span class="mono">*.nas.example.com</span><span class="lbl">叶子</span></div>
+          <div class="n"><span class="dot"></span><span class="mono">NAS-Root-Intermediate</span><span class="lbl">中间 CA</span></div>
+          <div class="n"><span class="dot hollow"></span><span class="mono">NAS-Root</span><span class="lbl">自签根 · 未入系统信任库</span></div>
+        </div>
+
+        <div class="sectionlabel" style="padding:0 0 10px">引用：NAS 面板 ›</div>
+        <div class="acts">
+          <button class="btn">替换</button>
+          <button class="btn">导出公钥</button>
+          <button class="btn danger">删除</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>4.5 证书</b><br>列表按到期紧迫度排序，不是按导入时间——快过期的那张永远在最上面。<br>链是竖排三节点：自签根用空心点并注明「未入系统信任库」，这就是浏览器会报警的原因，必须写清楚。<br>私钥加解密走 Keystore，<code>setUnlockedDeviceRequired=false</code>——锁屏期看门狗要重启 frpc 得能解密。</figcaption>
+</figure>
+
+<!-- ══════════════ 5. 诊断 ══════════════ -->
+<figure>
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span class="icons">▮▮▮ ⌁ 87%</span></div>
+    <div class="appbar">
+      <span class="ibtn"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M15 5l-7 7 7 7"/></svg></span>
+      <span class="title" style="font-size:18px">诊断</span>
+      <span class="spacer"></span>
+      <span style="font-size:13px;color:var(--primary);padding:0 6px">重跑</span>
+      <span style="font-size:13px;color:var(--primary);padding:0 10px 0 6px">复制</span>
+    </div>
+    <div class="body">
+      <div class="scroll">
+        <div class="diag">
+          <div class="item">
+            <span class="ic ok">✓</span>
+            <div><div class="t">frpc 进程</div><div class="d mono">pid 24118 · 0.72.0 · 42m</div></div>
+          </div>
+          <div class="item">
+            <span class="ic ok">✓</span>
+            <div><div class="t">admin API</div><div class="d mono">127.0.0.1:7400 · 12ms</div></div>
+          </div>
+          <div class="item">
+            <span class="ic ok">✓</span>
+            <div><div class="t">frps 可达</div><div class="d mono">frps.example.com:7000 · 88ms</div></div>
+          </div>
+          <div class="item">
+            <span class="ic bad">✕</span>
+            <div>
+              <div class="t">本地端口 8080 无监听</div>
+              <div class="d fix">先在本机把服务起起来，或把隧道改到有监听的端口。隧道会一直重连，不会报错退出。</div>
+            </div>
+          </div>
+          <div class="item">
+            <span class="ic warn">⚠</span>
+            <div>
+              <div class="t">证书 c_nas 14 天后到期</div>
+              <div class="d fix">在证书页替换。到期后 https 隧道会握手失败，但 tcp 隧道不受影响。</div>
+            </div>
+          </div>
+          <div class="item">
+            <span class="ic ok">✓</span>
+            <div><div class="t">前台服务</div><div class="d">specialUse · 已豁免电池优化</div></div>
+          </div>
+        </div>
+
+        <div class="sectionlabel">纯文本报告（可复制 / 分享）</div>
+        <div class="summary" style="align-items:flex-start;font-family:ui-monospace,Consolas,monospace;font-size:11px;line-height:1.7;white-space:pre-wrap">FrpDock 0.1.0 · Android 15 · arm64-v8a
+frpc 0.72.0 (sha256 b92f3565…)
+profiles 1 · tunnels 5 · online 3
+admin  7400 ok 12ms
+frps   frps.example.com:7000 ok 88ms
+warn   cert c_nas expires 2026-12-15</div>
+      </div>
+    </div>
+  </div>
+  <figcaption><b>4.6 诊断</b><br>六项检查各自独立，一项失败不影响其余。失败项必须给「原因 + 下一步」，不能只报红。<br>底部纯文本报告是为「贴到群里让人帮看」准备的——这也是唯一值得做「分享」的地方。</figcaption>
+</figure>
+
+</div>
+
+<script>
+const L=document.getElementById('t-light'), D=document.getElementById('t-dark');
+function setTheme(t){
+  document.documentElement.dataset.theme = t;
+  L.setAttribute('aria-pressed', String(t==='light'));
+  D.setAttribute('aria-pressed', String(t==='dark'));
+}
+L.onclick=()=>setTheme('light');
+D.onclick=()=>setTheme('dark');
+if (matchMedia('(prefers-color-scheme: dark)').matches) setTheme('dark');
+</script>
+</body>
+</html>
